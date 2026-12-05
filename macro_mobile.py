@@ -1,15 +1,18 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.1)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.2)
 # 目的：外出先スマホ横向き閲覧向けのマクロ6パネル・14指標専用ビューア（Streamlit Cloud並行デプロイ用）
 # 仕様：data_fetcher.py (Rev.9.11) の get_macro_data_and_history() を共有 /
-#       6パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.5) に完全準拠 /
+#       6パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.6) に完全準拠 /
 #       [Rev.1.1〜1.5] 選択中1パネル単独描画・左サイド2列マトリクス・PWA独立ウィンドウ最適化 /
 #       [Rev.2.0] 6パネル・14指標拡張（Panel4: S&P500＆SMA25＆SOX相対×US10Y / Panel5: WTI原油×金 /
-#                 Panel6: 日経＆SMA25＆TOPIX相対×USDJPY）＆ 左2列×6段マトリクス化 /
+#                 Panel6: 日経＆TOPIX相対×USDJPY）＆ 左2列×6段マトリクス化 /
 #                 左2列目へ「解説」トグルボタン新設（選択中パネルの定量ステータス＋見方・注意点カード表示） /
 #                 下部フッターを選択中パネル連動の定量サマリー表示へ拡張 /
 #       [Rev.2.1] 最下段フッター(.panel-summary-footer)のStreamlit右下バッジ重なり回避：
-#                 横画面時は右1/5(最小170px)を空け縦スクロール許容、縦画面時は幅100%＋下余白退避
+#                 横画面時は右1/5(最小170px)を空け縦スクロール許容、縦画面時は幅100%＋下余白退避 /
+#       [Rev.2.2] チャート描画へ text.parse_math=False (rc_context＋凡例Text個別指定) を適用し、
+#                 Panel5(WTI原油・金先物)凡例の$二重出現によるmathtext誤解釈・日本語文字化けを修正 /
+#                 解説カード・フッターのHTMLエスケープへ$エンティティ置換(&#36;)を追加しKaTeX誤解釈を予防
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
@@ -115,6 +118,11 @@ def _toggle_guide():
 
 def _refresh_cache():
     st.cache_data.clear()
+
+
+def _escape_html_safe(text: str) -> str:
+    """HTMLエスケープに加え、Streamlit MarkdownのKaTeX数式誤解釈を防ぐため$を実体参照化する。"""
+    return html.escape(str(text)).replace("$", "&#36;")
 
 
 # PWA横向き全画面向けに「左2列×6段ボタン（自動伸縮）＋右チャート(100dvh - 22px)」へ固定するCSS
@@ -359,7 +367,7 @@ def _build_vix9d_short_tag(macro_df_dict: dict) -> str:
 
 
 def _compute_date_bounds(macro_df_dict: dict, tail_days: int) -> tuple:
-    """共通開始日・X軸最大日・株式現物基準日・為替先行注記を算出する（chart_maker.py Rev.6.5準拠）。"""
+    """共通開始日・X軸最大日・株式現物基準日・為替先行注記を算出する（chart_maker.py Rev.6.6準拠）。"""
     common_start_date, common_end_date = None, None
     for ref_key in ["^VIX", "^GSPC", "HYG", "^SOX", "^N225"]:
         ref_df = macro_df_dict.get(ref_key)
@@ -465,243 +473,248 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
         if handles:
             leg = ax.legend(loc=loc_str, fontsize=7.9, framealpha=0.88, labelspacing=0.22, borderpad=0.26, handlelength=1.6)
             if leg:
+                for txt in leg.get_texts():
+                    if hasattr(txt, "set_parse_math"):
+                        txt.set_parse_math(False)
                 leg.set_zorder(20)
 
-    fig, ax = plt.subplots(figsize=(8.8, 3.95))
-    try:
-        end_dt_str = base_end_date.strftime("%Y-%m-%d") if base_end_date is not None and hasattr(base_end_date, "strftime") else "N/A"
-        date_suffix = f"[{tail_days}D / 基準:{end_dt_str}{fx_note}]"
+    # [Rev.2.2] 凡例内の$記号二重出現によるmathtext(LaTeX)誤解釈・日本語文字化けを完全防止
+    with plt.rc_context({"text.parse_math": False}):
+        fig, ax = plt.subplots(figsize=(8.8, 3.95))
+        try:
+            end_dt_str = base_end_date.strftime("%Y-%m-%d") if base_end_date is not None and hasattr(base_end_date, "strftime") else "N/A"
+            date_suffix = f"[{tail_days}D / 基準:{end_dt_str}{fx_note}]"
 
-        if panel_id == 1:
-            vix_c, vix_h, vix_warn, vix_alert = _prep_series("^VIX")
-            vix3m_c, _, _, _ = _prep_series("^VIX3M")
-            if not vix_c.empty:
-                ax.plot(vix_c.index, vix_c.values, color="#d62728", lw=1.9, label=f"VIX (終値:{vix_c.iloc[-1]:.2f}{_fmt_th_label(vix_warn, vix_alert)})")
-                ax.plot(vix_h.index, vix_h.values, color="#d62728", lw=0.9, ls=":", alpha=0.6, label=f"VIX ({tail_days}D高:{vix_h.max():.2f})")
-                _draw_th_bands(ax, vix_warn, vix_alert, "#ff7f0e", "#d62728", span_c="#d62728", span_al=0.05)
-            if not vix3m_c.empty:
-                ax.plot(vix3m_c.index, vix3m_c.values, color="#1f77b4", lw=1.45, ls="--", label=f"VIX3M ({vix3m_c.iloc[-1]:.2f})")
-            _style_axis(ax, "VIX / VIX3M", "black", "upper left", top_margin=0.30)
+            if panel_id == 1:
+                vix_c, vix_h, vix_warn, vix_alert = _prep_series("^VIX")
+                vix3m_c, _, _, _ = _prep_series("^VIX3M")
+                if not vix_c.empty:
+                    ax.plot(vix_c.index, vix_c.values, color="#d62728", lw=1.9, label=f"VIX (終値:{vix_c.iloc[-1]:.2f}{_fmt_th_label(vix_warn, vix_alert)})")
+                    ax.plot(vix_h.index, vix_h.values, color="#d62728", lw=0.9, ls=":", alpha=0.6, label=f"VIX ({tail_days}D高:{vix_h.max():.2f})")
+                    _draw_th_bands(ax, vix_warn, vix_alert, "#ff7f0e", "#d62728", span_c="#d62728", span_al=0.05)
+                if not vix3m_c.empty:
+                    ax.plot(vix3m_c.index, vix3m_c.values, color="#1f77b4", lw=1.45, ls="--", label=f"VIX3M ({vix3m_c.iloc[-1]:.2f})")
+                _style_axis(ax, "VIX / VIX3M", "black", "upper left", top_margin=0.30)
 
-            ratio_tag = ""
-            if not vix_c.empty and not vix3m_c.empty:
-                common_idx = vix_c.index.intersection(vix3m_c.index).sort_values()
-                if len(common_idx) > 0:
-                    denom = vix3m_c.loc[common_idx].where(vix3m_c.loc[common_idx] > 0)
-                    ratio_s = (vix_c.loc[common_idx] / denom).replace([np.inf, -np.inf], np.nan).dropna()
-                    if not ratio_s.empty:
-                        ax_r = ax.twinx()
-                        ax_r.plot(ratio_s.index, ratio_s.values, color="purple", lw=1.3, alpha=0.8, label=f"VIX/VIX3M比 ({ratio_s.iloc[-1]:.4f})")
-                        ax_r.axhline(1.0, color="purple", ls=":", lw=1.0, alpha=0.85)
-                        _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.30)
-                        ratio_tag = f" | 比:{ratio_s.iloc[-1]:.4f}"
-            v9_tag = _build_vix9d_short_tag(macro_df_dict)
-            ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.2, fontweight="bold", pad=3)
+                ratio_tag = ""
+                if not vix_c.empty and not vix3m_c.empty:
+                    common_idx = vix_c.index.intersection(vix3m_c.index).sort_values()
+                    if len(common_idx) > 0:
+                        denom = vix3m_c.loc[common_idx].where(vix3m_c.loc[common_idx] > 0)
+                        ratio_s = (vix_c.loc[common_idx] / denom).replace([np.inf, -np.inf], np.nan).dropna()
+                        if not ratio_s.empty:
+                            ax_r = ax.twinx()
+                            ax_r.plot(ratio_s.index, ratio_s.values, color="purple", lw=1.3, alpha=0.8, label=f"VIX/VIX3M比 ({ratio_s.iloc[-1]:.4f})")
+                            ax_r.axhline(1.0, color="purple", ls=":", lw=1.0, alpha=0.85)
+                            _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.30)
+                            ratio_tag = f" | 比:{ratio_s.iloc[-1]:.4f}"
+                v9_tag = _build_vix9d_short_tag(macro_df_dict)
+                ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.2, fontweight="bold", pad=3)
 
-        elif panel_id == 2:
-            vvix_c, vvix_h, vvix_warn, vvix_alert = _prep_series("^VVIX")
-            skew_c, _, skew_warn, skew_alert = _prep_series("^SKEW")
-            if not vvix_c.empty:
-                ax.plot(
-                    vvix_c.index, vvix_c.values, color="#ff7f0e", lw=1.9,
-                    label=f"VVIX (終値:{vvix_c.iloc[-1]:.1f} / {tail_days}D高:{vvix_h.max():.1f}{_fmt_th_label(vvix_warn, vvix_alert)})",
-                )
-                ax.plot(vvix_h.index, vvix_h.values, color="#ff7f0e", lw=0.8, ls=":", alpha=0.55)
-                _draw_th_bands(ax, vvix_warn, vvix_alert, "#ff7f0e", "#d62728", ls_w=(0, (6, 3)), ls_a=(0, (1.5, 1.5)), lw_w=1.0, lw_a=1.15, al_w=0.8, al_a=0.85)
-            _style_axis(ax, "VVIX", "#d95f02", "upper left", top_margin=0.22)
+            elif panel_id == 2:
+                vvix_c, vvix_h, vvix_warn, vvix_alert = _prep_series("^VVIX")
+                skew_c, _, skew_warn, skew_alert = _prep_series("^SKEW")
+                if not vvix_c.empty:
+                    ax.plot(
+                        vvix_c.index, vvix_c.values, color="#ff7f0e", lw=1.9,
+                        label=f"VVIX (終値:{vvix_c.iloc[-1]:.1f} / {tail_days}D高:{vvix_h.max():.1f}{_fmt_th_label(vvix_warn, vvix_alert)})",
+                    )
+                    ax.plot(vvix_h.index, vvix_h.values, color="#ff7f0e", lw=0.8, ls=":", alpha=0.55)
+                    _draw_th_bands(ax, vvix_warn, vvix_alert, "#ff7f0e", "#d62728", ls_w=(0, (6, 3)), ls_a=(0, (1.5, 1.5)), lw_w=1.0, lw_a=1.15, al_w=0.8, al_a=0.85)
+                _style_axis(ax, "VVIX", "#d95f02", "upper left", top_margin=0.22)
 
-            if not skew_c.empty:
-                ax_r = ax.twinx()
-                ax_r.plot(
-                    skew_c.index, skew_c.values, color="#1f77b4", lw=1.8,
-                    label=f"SKEW (終値:{skew_c.iloc[-1]:.1f}{_fmt_th_label(skew_warn, skew_alert)})",
-                )
-                _draw_th_bands(ax_r, skew_warn, skew_alert, "#1f77b4", "#08306b", ls_w=(0, (4, 2, 1, 2)), ls_a=(3, (3, 3)), lw_w=1.0, lw_a=1.15, al_w=0.8, al_a=0.85)
-                _style_axis(ax_r, "CBOE SKEW", "#08519c", "upper right", top_margin=0.22)
-            ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+                if not skew_c.empty:
+                    ax_r = ax.twinx()
+                    ax_r.plot(
+                        skew_c.index, skew_c.values, color="#1f77b4", lw=1.8,
+                        label=f"SKEW (終値:{skew_c.iloc[-1]:.1f}{_fmt_th_label(skew_warn, skew_alert)})",
+                    )
+                    _draw_th_bands(ax_r, skew_warn, skew_alert, "#1f77b4", "#08306b", ls_w=(0, (4, 2, 1, 2)), ls_a=(3, (3, 3)), lw_w=1.0, lw_a=1.15, al_w=0.8, al_a=0.85)
+                    _style_axis(ax_r, "CBOE SKEW", "#08519c", "upper right", top_margin=0.22)
+                ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
 
-        elif panel_id == 3:
-            move_c, move_h, move_warn, move_alert = _prep_series("^MOVE")
-            hyg_c, _, _, _ = _prep_series("HYG")
-            if not move_c.empty:
-                ax.plot(
-                    move_c.index, move_c.values, color="#2ca02c", lw=1.8,
-                    label=f"MOVE 米国債Vol (終値:{move_c.iloc[-1]:.1f} / {tail_days}D高:{move_h.max():.1f}{_fmt_th_label(move_warn, move_alert)})",
-                )
-                ax.plot(move_h.index, move_h.values, color="#2ca02c", lw=0.8, ls=":", alpha=0.55)
-                _draw_th_bands(ax, move_warn, move_alert, "#2ca02c", "#1b611b", ls_w="--", ls_a=":", lw_w=0.95, lw_a=1.1, al_w=0.72, al_a=0.85)
-            _style_axis(ax, "MOVE Index", "#2ca02c", "upper left", top_margin=0.22)
+            elif panel_id == 3:
+                move_c, move_h, move_warn, move_alert = _prep_series("^MOVE")
+                hyg_c, _, _, _ = _prep_series("HYG")
+                if not move_c.empty:
+                    ax.plot(
+                        move_c.index, move_c.values, color="#2ca02c", lw=1.8,
+                        label=f"MOVE 米国債Vol (終値:{move_c.iloc[-1]:.1f} / {tail_days}D高:{move_h.max():.1f}{_fmt_th_label(move_warn, move_alert)})",
+                    )
+                    ax.plot(move_h.index, move_h.values, color="#2ca02c", lw=0.8, ls=":", alpha=0.55)
+                    _draw_th_bands(ax, move_warn, move_alert, "#2ca02c", "#1b611b", ls_w="--", ls_a=":", lw_w=0.95, lw_a=1.1, al_w=0.72, al_a=0.85)
+                _style_axis(ax, "MOVE Index", "#2ca02c", "upper left", top_margin=0.22)
 
-            if not hyg_c.empty:
-                ax_r = ax.twinx()
-                ax_r.plot(hyg_c.index, hyg_c.values, color="#17becf", lw=1.8, label=f"HYG ハイイールド債ETF ({hyg_c.iloc[-1]:.2f}$)")
-                _style_axis(ax_r, "HYG (Credit)", "#0f7f8a", "upper right", top_margin=0.22)
-            ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+                if not hyg_c.empty:
+                    ax_r = ax.twinx()
+                    ax_r.plot(hyg_c.index, hyg_c.values, color="#17becf", lw=1.8, label=f"HYG ハイイールド債ETF ({hyg_c.iloc[-1]:.2f}$)")
+                    _style_axis(ax_r, "HYG (Credit)", "#0f7f8a", "upper right", top_margin=0.22)
+                ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
 
-        elif panel_id == 4:
-            gspc_c, _, _, _ = _prep_series("^GSPC")
-            sox_c, _, _, _ = _prep_series("^SOX")
-            tnx_c, tnx_h, _, _ = _prep_series("^TNX")
-            if not gspc_c.empty:
-                ax.plot(gspc_c.index, gspc_c.values, color="#1f77b4", lw=1.9, label=f"S&P500 ({gspc_c.iloc[-1]:.1f})")
-                gspc_df_raw = macro_df_dict.get("^GSPC")
-                gspc_all_c = gspc_df_raw["Close"].dropna() if (isinstance(gspc_df_raw, pd.DataFrame) and "Close" in gspc_df_raw.columns) else pd.Series(dtype=float)
-                if len(gspc_all_c) >= 25:
-                    gspc_sma25 = gspc_all_c.rolling(25).mean().reindex(gspc_c.index).dropna()
-                    if not gspc_sma25.empty:
-                        last_us_sma25 = float(gspc_sma25.iloc[-1])
-                        us_dev_pct = ((float(gspc_c.iloc[-1]) - last_us_sma25) / last_us_sma25) * 100.0
-                        ax.plot(
-                            gspc_sma25.index, gspc_sma25.values, color="#6a3d9a", lw=1.3, ls="--", alpha=0.88,
-                            label=f"S&P500 SMA25 ({last_us_sma25:.1f} | 乖離:{us_dev_pct:+.1f}%)",
-                        )
-                sox_df_raw = macro_df_dict.get("^SOX")
-                sox_all_c = sox_df_raw["Close"].dropna() if (isinstance(sox_df_raw, pd.DataFrame) and "Close" in sox_df_raw.columns) else pd.Series(dtype=float)
-                if not gspc_all_c.empty and not sox_all_c.empty:
-                    common_us_all = gspc_all_c.index.intersection(sox_all_c.index).sort_values()
-                    if len(common_us_all) >= 5:
-                        u_meta_start, u_meta_sp60 = us_rel_meta.get("start_date"), us_rel_meta.get("sp60")
-                        if tail_days == 60 and u_meta_start is not None:
-                            common_u_idx = common_us_all[common_us_all >= pd.Timestamp(u_meta_start)]
-                            u_lbl_span = "60日差"
-                        else:
-                            u_days_span = min(tail_days - 1, len(common_us_all) - 1)
-                            common_u_idx = common_us_all[-(u_days_span + 1):]
-                            u_lbl_span = f"{len(common_u_idx)}D差"
-                        if len(common_u_idx) >= 2:
-                            base_gspc = float(gspc_all_c.loc[common_u_idx[0]])
-                            base_sox = float(sox_all_c.loc[common_u_idx[0]])
-                            if base_gspc > 0 and base_sox > 0:
-                                sox_norm = sox_all_c.loc[common_u_idx] * (base_gspc / base_sox)
-                                if tail_days == 60 and u_meta_sp60 is not None and pd.notna(u_meta_sp60):
-                                    sp_us_disp = float(u_meta_sp60)
-                                else:
-                                    sp_us_disp = (
-                                        (float(sox_all_c.loc[common_u_idx[-1]]) / base_sox - 1.0)
-                                        - (float(gspc_all_c.loc[common_u_idx[-1]]) / base_gspc - 1.0)
-                                    ) * 100.0
-                                ax.plot(
-                                    sox_norm.index, sox_norm.values, color="#ff7f0e", lw=1.4, ls="-.", alpha=0.90,
-                                    label=f"SOX相対軌道 (対S&P500 {u_lbl_span}:{sp_us_disp:+.2f}%)",
-                                )
-                _style_axis(ax, "S&P 500", "#1f77b4", "upper left", top_margin=0.32)
+            elif panel_id == 4:
+                gspc_c, _, _, _ = _prep_series("^GSPC")
+                sox_c, _, _, _ = _prep_series("^SOX")
+                tnx_c, tnx_h, _, _ = _prep_series("^TNX")
+                if not gspc_c.empty:
+                    ax.plot(gspc_c.index, gspc_c.values, color="#1f77b4", lw=1.9, label=f"S&P500 ({gspc_c.iloc[-1]:.1f})")
+                    gspc_df_raw = macro_df_dict.get("^GSPC")
+                    gspc_all_c = gspc_df_raw["Close"].dropna() if (isinstance(gspc_df_raw, pd.DataFrame) and "Close" in gspc_df_raw.columns) else pd.Series(dtype=float)
+                    if len(gspc_all_c) >= 25:
+                        gspc_sma25 = gspc_all_c.rolling(25).mean().reindex(gspc_c.index).dropna()
+                        if not gspc_sma25.empty:
+                            last_us_sma25 = float(gspc_sma25.iloc[-1])
+                            us_dev_pct = ((float(gspc_c.iloc[-1]) - last_us_sma25) / last_us_sma25) * 100.0
+                            ax.plot(
+                                gspc_sma25.index, gspc_sma25.values, color="#6a3d9a", lw=1.3, ls="--", alpha=0.88,
+                                label=f"S&P500 SMA25 ({last_us_sma25:.1f} | 乖離:{us_dev_pct:+.1f}%)",
+                            )
+                    sox_df_raw = macro_df_dict.get("^SOX")
+                    sox_all_c = sox_df_raw["Close"].dropna() if (isinstance(sox_df_raw, pd.DataFrame) and "Close" in sox_df_raw.columns) else pd.Series(dtype=float)
+                    if not gspc_all_c.empty and not sox_all_c.empty:
+                        common_us_all = gspc_all_c.index.intersection(sox_all_c.index).sort_values()
+                        if len(common_us_all) >= 5:
+                            u_meta_start, u_meta_sp60 = us_rel_meta.get("start_date"), us_rel_meta.get("sp60")
+                            if tail_days == 60 and u_meta_start is not None:
+                                common_u_idx = common_us_all[common_us_all >= pd.Timestamp(u_meta_start)]
+                                u_lbl_span = "60日差"
+                            else:
+                                u_days_span = min(tail_days - 1, len(common_us_all) - 1)
+                                common_u_idx = common_us_all[-(u_days_span + 1):]
+                                u_lbl_span = f"{len(common_u_idx)}D差"
+                            if len(common_u_idx) >= 2:
+                                base_gspc = float(gspc_all_c.loc[common_u_idx[0]])
+                                base_sox = float(sox_all_c.loc[common_u_idx[0]])
+                                if base_gspc > 0 and base_sox > 0:
+                                    sox_norm = sox_all_c.loc[common_u_idx] * (base_gspc / base_sox)
+                                    if tail_days == 60 and u_meta_sp60 is not None and pd.notna(u_meta_sp60):
+                                        sp_us_disp = float(u_meta_sp60)
+                                    else:
+                                        sp_us_disp = (
+                                            (float(sox_all_c.loc[common_u_idx[-1]]) / base_sox - 1.0)
+                                            - (float(gspc_all_c.loc[common_u_idx[-1]]) / base_gspc - 1.0)
+                                        ) * 100.0
+                                    ax.plot(
+                                        sox_norm.index, sox_norm.values, color="#ff7f0e", lw=1.4, ls="-.", alpha=0.90,
+                                        label=f"SOX相対軌道 (対S&P500 {u_lbl_span}:{sp_us_disp:+.2f}%)",
+                                    )
+                    _style_axis(ax, "S&P 500", "#1f77b4", "upper left", top_margin=0.32)
+                else:
+                    if not sox_c.empty:
+                        ax.plot(sox_c.index, sox_c.values, color="#1f77b4", lw=1.9, label=f"SOX 半導体指数 ({sox_c.iloc[-1]:.1f})")
+                    _style_axis(ax, "SOX Index", "#1f77b4", "upper left", top_margin=0.22)
+
+                if not tnx_c.empty:
+                    ax_r = ax.twinx()
+                    ax_r.plot(tnx_c.index, tnx_c.values, color="#e377c2", lw=1.8, label=f"米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高:{tnx_h.max():.2f}%)")
+                    _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.32 if not gspc_c.empty else 0.22)
+                ax.set_title(f"Panel 4: S&P500＆SOX相対軌道 × 米10年債利回り {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+
+            elif panel_id == 5:
+                cl_c, cl_h, _, _ = _prep_series("CL=F")
+                gc_c, gc_h, _, _ = _prep_series("GC=F")
+                if not cl_c.empty:
+                    ax.plot(cl_c.index, cl_c.values, color="#8c564b", lw=1.9, label=f"WTI原油先物 (${cl_c.iloc[-1]:.2f} / {tail_days}D高:${cl_h.max():.2f})")
+                _style_axis(ax, "WTI Oil ($)", "#8c564b", "upper left", top_margin=0.22)
+
+                if not gc_c.empty:
+                    ax_r = ax.twinx()
+                    ax_r.plot(gc_c.index, gc_c.values, color="#b8860b", lw=1.8, label=f"金先物 Gold (${gc_c.iloc[-1]:.1f} / {tail_days}D高:${gc_h.max():.1f})")
+                    _style_axis(ax_r, "Gold ($)", "#8b6508", "upper right", top_margin=0.22)
+                ax.set_title(f"Panel 5: WTI原油 × 金先物 (インフレ・有事逃避) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+
+            elif panel_id == 6:
+                n225_c, _, _, _ = _prep_series("^N225")
+                usdjpy_c, usdjpy_h, _, _ = _prep_series("USDJPY=X")
+                if not n225_c.empty:
+                    ax.plot(n225_c.index, n225_c.values, color="#222222", lw=1.9, label=f"日経平均 ({int(round(n225_c.iloc[-1]))}円)")
+                    n225_df_raw = macro_df_dict.get("^N225")
+                    n225_all_c = n225_df_raw["Close"].dropna() if (isinstance(n225_df_raw, pd.DataFrame) and "Close" in n225_df_raw.columns) else pd.Series(dtype=float)
+                    if len(n225_all_c) >= 25:
+                        n225_sma25 = n225_all_c.rolling(25).mean().reindex(n225_c.index).dropna()
+                        if not n225_sma25.empty:
+                            last_sma25 = float(n225_sma25.iloc[-1])
+                            dev_pct = ((float(n225_c.iloc[-1]) - last_sma25) / last_sma25) * 100.0
+                            ax.plot(
+                                n225_sma25.index, n225_sma25.values, color="#6a3d9a", lw=1.3, ls="--", alpha=0.88,
+                                label=f"日経SMA25 ({int(round(last_sma25))}円 | 乖離:{dev_pct:+.1f}%)",
+                            )
+
+                    topix_df_raw = macro_df_dict.get("1306.T")
+                    if not isinstance(topix_df_raw, pd.DataFrame) or topix_df_raw.empty or "Close" not in topix_df_raw.columns:
+                        topix_df_raw = macro_df_dict.get("^TOPX")
+                    topix_all_c = topix_df_raw["Close"].dropna() if (isinstance(topix_df_raw, pd.DataFrame) and "Close" in topix_df_raw.columns) else pd.Series(dtype=float)
+                    if not n225_all_c.empty and not topix_all_c.empty:
+                        common_jp_all = n225_all_c.index.intersection(topix_all_c.index).sort_values()
+                        if len(common_jp_all) >= 5:
+                            meta_start, meta_sp60 = jp_rel_meta.get("start_date"), jp_rel_meta.get("sp60")
+                            if tail_days == 60 and meta_start is not None:
+                                common_t_idx = common_jp_all[common_jp_all >= pd.Timestamp(meta_start)]
+                                lbl_span = "60日差"
+                            else:
+                                days_span = min(tail_days - 1, len(common_jp_all) - 1)
+                                common_t_idx = common_jp_all[-(days_span + 1):]
+                                lbl_span = f"{len(common_t_idx)}D差"
+                            if len(common_t_idx) >= 2:
+                                base_n225 = float(n225_all_c.loc[common_t_idx[0]])
+                                base_topix = float(topix_all_c.loc[common_t_idx[0]])
+                                if base_n225 > 0 and base_topix > 0:
+                                    topix_norm = topix_all_c.loc[common_t_idx] * (base_n225 / base_topix)
+                                    if tail_days == 60 and meta_sp60 is not None and pd.notna(meta_sp60):
+                                        sp_disp = float(meta_sp60)
+                                    else:
+                                        sp_disp = (
+                                            (float(topix_all_c.loc[common_t_idx[-1]]) / base_topix - 1.0)
+                                            - (float(n225_all_c.loc[common_t_idx[-1]]) / base_n225 - 1.0)
+                                        ) * 100.0
+                                    ax.plot(
+                                        topix_norm.index, topix_norm.values, color="#0072b2", lw=1.4, ls="-.", alpha=0.88,
+                                        label=f"TOPIX相対軌道 (対日経{lbl_span}:{sp_disp:+.2f}%)",
+                                    )
+                _style_axis(ax, "Nikkei 225", "#222222", "upper left", top_margin=0.32)
+
+                if not usdjpy_c.empty:
+                    ax_r = ax.twinx()
+                    ax_r.plot(
+                        usdjpy_c.index, usdjpy_c.values, color="#2ca02c", lw=1.8,
+                        label=f"ドル円 ({usdjpy_c.iloc[-1]:.2f}円 / {tail_days}D高:{usdjpy_h.max():.2f}円)",
+                    )
+                    _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.32)
+                ax.set_title(f"Panel 6: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+
+            if common_start_date is not None and plot_end_date is not None:
+                pad_days = 1 if tail_days <= 60 else (2 if tail_days <= 120 else 4)
+                ax.set_xlim(common_start_date - pd.Timedelta(days=pad_days), plot_end_date + pd.Timedelta(days=pad_days))
+
+            ax.grid(True, which="major", axis="both", linestyle="--", linewidth=0.6, color="gray", alpha=0.45)
+            for side in ["top", "bottom", "left", "right"]:
+                ax.spines[side].set_visible(True)
+                ax.spines[side].set_color("black")
+                ax.spines[side].set_linewidth(0.9)
+
+            if tail_days <= 20:
+                ax.xaxis.set_major_locator(mdates.DayLocator(interval=2))
+                ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
+            elif tail_days <= 60:
+                ax.xaxis.set_major_locator(mdates.DayLocator(interval=6))
+                ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
+            elif tail_days <= 120:
+                ax.xaxis.set_major_locator(mdates.DayLocator(interval=12))
+                ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
             else:
-                if not sox_c.empty:
-                    ax.plot(sox_c.index, sox_c.values, color="#1f77b4", lw=1.9, label=f"SOX 半導体指数 ({sox_c.iloc[-1]:.1f})")
-                _style_axis(ax, "SOX Index", "#1f77b4", "upper left", top_margin=0.22)
+                ax.xaxis.set_major_locator(mdates.MonthLocator(interval=1))
+                ax.xaxis.set_major_formatter(mdates.DateFormatter("%y/%m"))
 
-            if not tnx_c.empty:
-                ax_r = ax.twinx()
-                ax_r.plot(tnx_c.index, tnx_c.values, color="#e377c2", lw=1.8, label=f"米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高:{tnx_h.max():.2f}%)")
-                _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.32 if not gspc_c.empty else 0.22)
-            ax.set_title(f"Panel 4: S&P500＆SOX相対軌道 × 米10年債利回り {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+            ax.tick_params(axis="x", pad=1.5)
+            plt.setp(ax.get_xticklabels(), rotation=0, fontsize=8.0)
+            fig.tight_layout(pad=0.18)
 
-        elif panel_id == 5:
-            cl_c, cl_h, _, _ = _prep_series("CL=F")
-            gc_c, gc_h, _, _ = _prep_series("GC=F")
-            if not cl_c.empty:
-                ax.plot(cl_c.index, cl_c.values, color="#8c564b", lw=1.9, label=f"WTI原油先物 (${cl_c.iloc[-1]:.2f} / {tail_days}D高:${cl_h.max():.2f})")
-            _style_axis(ax, "WTI Oil ($)", "#8c564b", "upper left", top_margin=0.22)
-
-            if not gc_c.empty:
-                ax_r = ax.twinx()
-                ax_r.plot(gc_c.index, gc_c.values, color="#b8860b", lw=1.8, label=f"金先物 Gold (${gc_c.iloc[-1]:.1f} / {tail_days}D高:${gc_h.max():.1f})")
-                _style_axis(ax_r, "Gold ($)", "#8b6508", "upper right", top_margin=0.22)
-            ax.set_title(f"Panel 5: WTI原油 × 金先物 (インフレ・有事逃避) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
-
-        elif panel_id == 6:
-            n225_c, _, _, _ = _prep_series("^N225")
-            usdjpy_c, usdjpy_h, _, _ = _prep_series("USDJPY=X")
-            if not n225_c.empty:
-                ax.plot(n225_c.index, n225_c.values, color="#222222", lw=1.9, label=f"日経平均 ({int(round(n225_c.iloc[-1]))}円)")
-                n225_df_raw = macro_df_dict.get("^N225")
-                n225_all_c = n225_df_raw["Close"].dropna() if (isinstance(n225_df_raw, pd.DataFrame) and "Close" in n225_df_raw.columns) else pd.Series(dtype=float)
-                if len(n225_all_c) >= 25:
-                    n225_sma25 = n225_all_c.rolling(25).mean().reindex(n225_c.index).dropna()
-                    if not n225_sma25.empty:
-                        last_sma25 = float(n225_sma25.iloc[-1])
-                        dev_pct = ((float(n225_c.iloc[-1]) - last_sma25) / last_sma25) * 100.0
-                        ax.plot(
-                            n225_sma25.index, n225_sma25.values, color="#6a3d9a", lw=1.3, ls="--", alpha=0.88,
-                            label=f"日経SMA25 ({int(round(last_sma25))}円 | 乖離:{dev_pct:+.1f}%)",
-                        )
-
-                topix_df_raw = macro_df_dict.get("1306.T")
-                if not isinstance(topix_df_raw, pd.DataFrame) or topix_df_raw.empty or "Close" not in topix_df_raw.columns:
-                    topix_df_raw = macro_df_dict.get("^TOPX")
-                topix_all_c = topix_df_raw["Close"].dropna() if (isinstance(topix_df_raw, pd.DataFrame) and "Close" in topix_df_raw.columns) else pd.Series(dtype=float)
-                if not n225_all_c.empty and not topix_all_c.empty:
-                    common_jp_all = n225_all_c.index.intersection(topix_all_c.index).sort_values()
-                    if len(common_jp_all) >= 5:
-                        meta_start, meta_sp60 = jp_rel_meta.get("start_date"), jp_rel_meta.get("sp60")
-                        if tail_days == 60 and meta_start is not None:
-                            common_t_idx = common_jp_all[common_jp_all >= pd.Timestamp(meta_start)]
-                            lbl_span = "60日差"
-                        else:
-                            days_span = min(tail_days - 1, len(common_jp_all) - 1)
-                            common_t_idx = common_jp_all[-(days_span + 1):]
-                            lbl_span = f"{len(common_t_idx)}D差"
-                        if len(common_t_idx) >= 2:
-                            base_n225 = float(n225_all_c.loc[common_t_idx[0]])
-                            base_topix = float(topix_all_c.loc[common_t_idx[0]])
-                            if base_n225 > 0 and base_topix > 0:
-                                topix_norm = topix_all_c.loc[common_t_idx] * (base_n225 / base_topix)
-                                if tail_days == 60 and meta_sp60 is not None and pd.notna(meta_sp60):
-                                    sp_disp = float(meta_sp60)
-                                else:
-                                    sp_disp = (
-                                        (float(topix_all_c.loc[common_t_idx[-1]]) / base_topix - 1.0)
-                                        - (float(n225_all_c.loc[common_t_idx[-1]]) / base_n225 - 1.0)
-                                    ) * 100.0
-                                ax.plot(
-                                    topix_norm.index, topix_norm.values, color="#0072b2", lw=1.4, ls="-.", alpha=0.88,
-                                    label=f"TOPIX相対軌道 (対日経{lbl_span}:{sp_disp:+.2f}%)",
-                                )
-            _style_axis(ax, "Nikkei 225", "#222222", "upper left", top_margin=0.32)
-
-            if not usdjpy_c.empty:
-                ax_r = ax.twinx()
-                ax_r.plot(
-                    usdjpy_c.index, usdjpy_c.values, color="#2ca02c", lw=1.8,
-                    label=f"ドル円 ({usdjpy_c.iloc[-1]:.2f}円 / {tail_days}D高:{usdjpy_h.max():.2f}円)",
-                )
-                _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.32)
-            ax.set_title(f"Panel 6: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
-
-        if common_start_date is not None and plot_end_date is not None:
-            pad_days = 1 if tail_days <= 60 else (2 if tail_days <= 120 else 4)
-            ax.set_xlim(common_start_date - pd.Timedelta(days=pad_days), plot_end_date + pd.Timedelta(days=pad_days))
-
-        ax.grid(True, which="major", axis="both", linestyle="--", linewidth=0.6, color="gray", alpha=0.45)
-        for side in ["top", "bottom", "left", "right"]:
-            ax.spines[side].set_visible(True)
-            ax.spines[side].set_color("black")
-            ax.spines[side].set_linewidth(0.9)
-
-        if tail_days <= 20:
-            ax.xaxis.set_major_locator(mdates.DayLocator(interval=2))
-            ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
-        elif tail_days <= 60:
-            ax.xaxis.set_major_locator(mdates.DayLocator(interval=6))
-            ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
-        elif tail_days <= 120:
-            ax.xaxis.set_major_locator(mdates.DayLocator(interval=12))
-            ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
-        else:
-            ax.xaxis.set_major_locator(mdates.MonthLocator(interval=1))
-            ax.xaxis.set_major_formatter(mdates.DateFormatter("%y/%m"))
-
-        ax.tick_params(axis="x", pad=1.5)
-        plt.setp(ax.get_xticklabels(), rotation=0, fontsize=8.0)
-        fig.tight_layout(pad=0.18)
-
-        buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=170, bbox_inches="tight", pad_inches=0.02)
-        return buf.getvalue()
-    except Exception:
-        return None
-    finally:
-        plt.close(fig)
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=170, bbox_inches="tight", pad_inches=0.02)
+            return buf.getvalue()
+        except Exception:
+            return None
+        finally:
+            plt.close(fig)
 
 
 def _render_guide_card_html(panel_id: int, metric_lines: list, extra_line: str) -> str:
@@ -709,18 +722,18 @@ def _render_guide_card_html(panel_id: int, metric_lines: list, extra_line: str) 
     spec = PANEL_GUIDE_MAP[panel_id]
     m_rows = []
     if extra_line:
-        m_rows.append(f"<div><b>▶ {html.escape(extra_line)}</b></div>")
+        m_rows.append(f"<div><b>▶ {_escape_html_safe(extra_line)}</b></div>")
     for ml in metric_lines:
-        m_rows.append(f"<div>・{html.escape(ml)}</div>")
+        m_rows.append(f"<div>・{_escape_html_safe(ml)}</div>")
     metrics_html = "".join(m_rows) if m_rows else "<div>・定量データ未取得</div>"
 
     return (
         f'<div class="guide-card">'
-        f'<div class="guide-title">📖 {html.escape(spec["title"])}</div>'
+        f'<div class="guide-title">📖 {_escape_html_safe(spec["title"])}</div>'
         f'<div class="guide-metrics">{metrics_html}</div>'
-        f'<div class="guide-sec"><span class="guide-badge b-role">役割</span>{html.escape(spec["role"])}</div>'
-        f'<div class="guide-sec"><span class="guide-badge b-watch">警戒サイン</span>{html.escape(spec["watch"])}</div>'
-        f'<div class="guide-sec"><span class="guide-badge b-caut">注意点・ダマシ回避</span>{html.escape(spec["caution"])}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-role">役割</span>{_escape_html_safe(spec["role"])}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-watch">警戒サイン</span>{_escape_html_safe(spec["watch"])}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-caut">注意点・ダマシ回避</span>{_escape_html_safe(spec["caution"])}</div>'
         f"</div>"
     )
 
@@ -797,8 +810,8 @@ with col_chart:
 # チャート直下フッター（選択中パネルの定量サマリー：横画面時は右1/5を空けて右下バッジを回避）
 now_jst_str = datetime.now(JST).strftime("%Y/%m/%d %H:%M JST")
 footer_items = ([extra_line] if extra_line else []) + metric_lines
-footer_body = " ｜ ".join(html.escape(x) for x in footer_items) if footer_items else "定量データ未取得"
+footer_body = " ｜ ".join(_escape_html_safe(x) for x in footer_items) if footer_items else "定量データ未取得"
 st.markdown(
-    f'<div class="panel-summary-footer"><b>🌐 {now_jst_str} [{html.escape(sel_panel)}]</b> ｜ {footer_body}</div>',
+    f'<div class="panel-summary-footer"><b>🌐 {now_jst_str} [{_escape_html_safe(sel_panel)}]</b> ｜ {footer_body}</div>',
     unsafe_allow_html=True,
 )
