@@ -1,17 +1,17 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.1.5)
-# 目的：外出先スマホ横向き閲覧向けのマクロ5パネル専用ビューア（Streamlit Cloud並行デプロイ用）
-# 仕様：data_fetcher.py (Rev.9.10) の get_macro_data_and_history() を共有（既存3ファイル非変更） /
-#       5パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.4) に完全準拠 /
-#       [Rev.1.1] 選択中1パネルのみのオンデマンド描画・VIXフルテキストのチャート直下退避 /
-#       [Rev.1.2] 左サイド2列×5段マトリクス操作バー（1列目:パネル5種 / 2列目:期間4種+更新）へ移行 /
-#       [Rev.1.3] X軸ラベル水平化(rotation=0)・上下余白圧縮 /
-#       [Rev.1.4] PWA独立ウィンドウ(URLバーなし)専用最適化・左5段ボタン高さclamp自動伸縮 /
-#       [Rev.1.5] PWA横画面でのX軸日付1/3切れ解消微調整：max-height(100dvh-22px)・
-#                 figsize(8.8,3.95)・上端/X軸パディング再圧縮・左ボタン高さ連動調整
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.0)
+# 目的：外出先スマホ横向き閲覧向けのマクロ6パネル・14指標専用ビューア（Streamlit Cloud並行デプロイ用）
+# 仕様：data_fetcher.py (Rev.9.11) の get_macro_data_and_history() を共有 /
+#       6パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.5) に完全準拠 /
+#       [Rev.1.1〜1.5] 選択中1パネル単独描画・左サイド2列マトリクス・PWA独立ウィンドウ最適化 /
+#       [Rev.2.0] 6パネル・14指標拡張（Panel4: S&P500＆SMA25＆SOX相対×US10Y / Panel5: WTI原油×金 /
+#                 Panel6: 日経＆SMA25＆TOPIX相対×USDJPY）＆ 左2列×6段マトリクス化 /
+#                 左2列目へ「解説」トグルボタン新設（選択中パネルの定量ステータス＋見方・注意点カード表示） /
+#                 下部フッターを選択中パネル連動の定量サマリー表示へ拡張
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
+import html
 import io
 import os
 import matplotlib.dates as mdates
@@ -24,7 +24,7 @@ import streamlit as st
 from data_fetcher import get_macro_data_and_history
 
 st.set_page_config(
-    page_title="マクロチャート (Mobile)",
+    page_title="マクロチャート6段 (Mobile)",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -36,13 +36,66 @@ if not os.path.exists(SYS_FONT_PATH):
 
 HARD_CAPS_DEFAULT = {"^VIX": 30.0, "^VVIX": 130.0, "^SKEW": 162.0, "^MOVE": 135.0}
 
-PANEL_OPTIONS = ["VIX", "SKEW", "MOVE", "SOX", "日経"]
+PANEL_OPTIONS = ["VIX", "SKEW", "MOVE", "米株", "資源", "日経"]
 PANEL_ID_MAP = {lbl: idx + 1 for idx, lbl in enumerate(PANEL_OPTIONS)}
 PERIOD_OPTIONS = ["20D", "60D", "120D", "1Y"]
 TAIL_DAYS_MAP = {"20D": 20, "60D": 60, "120D": 120, "1Y": 250}
 
+# 各パネルの役割・警戒パターン・注意点（stock-swing-analyzer の解釈基準と同期）
+PANEL_GUIDE_MAP = {
+    1: {
+        "title": "Panel 1: 株式ボラティリティ・期間構造 (VIX / VIX3M / VIX9D)",
+        "prefixes": ("VIX (", "VIX3M ("),
+        "extra_prefix": "・VIX期間構造レシオ",
+        "role": "米国株の短期恐怖水準と、目先(VIX/VIX9D)と3ヶ月先(VIX3M)の歪みから機関の急落ヘッジ逼迫度を測る。",
+        "watch": "VIX/VIX3M > 1.00(逆転・特に1.05以上は本格パニック)、超短期VIX9D/VIX > 1.00、VIXの252日80%・90%基準線突破や20/30超え。",
+        "caution": "バックワーデーション中は逆指値のダマシ狩りに警戒。ただし比率が5日高値から収縮開始している局面はパニック一服・底打ちの兆候にもなるため方向性(前日比・5D差)とセットで確認する。",
+    },
+    2: {
+        "title": "Panel 2: 株式オプション内部構造・テールリスク (VVIX / SKEW)",
+        "prefixes": ("VVIX (", "SKEW ("),
+        "extra_prefix": "",
+        "role": "VIX自体の変動率(VVIX)で急騰の前兆を捉え、OTMプット需要(SKEW)で機関投資家のブラックスワン警戒度を見る。",
+        "watch": "SKEWの急上昇(252日80%〜90%基準突破)は暴落前のヘッジ積み増し予兆。VVIX急騰(基準線突破・+2σ超)はVIXスパイクの先行警報になりやすい。",
+        "caution": "SKEWは平時の強気相場でも高止まり(偽陽性)しやすい。SKEW単独で見送り確定とせず、VIX/VIX3M悪化・VVIX急騰・S&P500/日経のSMA25割れと重なった際の警戒度引き上げフィルターとして使う。",
+    },
+    3: {
+        "title": "Panel 3: 債券ボラティリティ・信用市場 (MOVE / HYG)",
+        "prefixes": ("MOVE (", "HYG ("),
+        "extra_prefix": "",
+        "role": "米国債市場の動揺度(MOVE)とハイイールド社債(HYG)から、金利ショックやクレジット収縮の波及リスクを測る。",
+        "watch": "MOVE急騰(基準線突破)とHYG急落の同時発生は「金利発ショック・信用収縮」の危険信号。株価が高値圏でもHYGが先行下落していれば弱気ダイバージェンス。",
+        "caution": "HYGが堅調に推移している間は、株式の下げは一時的な調整にとどまりやすい。MOVEの252日基準線とHYGの20日Zスコア(-1σ/-2σ割れ)をセットで確認する。",
+    },
+    4: {
+        "title": "Panel 4: 米国株親トレンド・半導体相対・長期金利 (S&P500 / SOX / US10Y)",
+        "prefixes": ("S&P500 (", "SOX (", "US10Y ("),
+        "extra_prefix": "・米国株インデックス相対強弱",
+        "role": "米国市場全体(S&P500＆SMA25)の地合い、半導体主導か否か(SOX相対軌道)、バリュエーション圧力(米10年債利回り)を統合確認する。",
+        "watch": "S&P500のSMA25割れ＋US10Y急騰(悪い金利上昇)はグロース・日本ハイテク株の強い逆風。SOX相対が大きく劣後していれば半導体固有の調整か資金ローテーションを判別できる。",
+        "caution": "US10Y上昇でもS&P500・SOXが揃って堅調なら景気拡大を映す「良い金利上昇」の可能性があるため、金利上昇単独で弱気判断しない。高ベータなSOXの乖離に引きずられずS&P500本体のSMA25位置を確認する。",
+    },
+    5: {
+        "title": "Panel 5: コモディティ・インフレ/有事リスク (WTI原油 / 金先物)",
+        "prefixes": ("WTI原油先物", "金先物 Gold"),
+        "extra_prefix": "",
+        "role": "エネルギー起点のインフレ再燃・地政学ショック(WTI原油)と、有事逃避・実質金利低下の受け皿(金先物)を監視する。",
+        "watch": "WTI原油の急騰(+2σ超など)はインフレ再燃→米金利上昇→株安の連鎖リスク。原油と金の同時急騰は中東等の地政学リスク警戒。",
+        "caution": "原油の緩やかな上昇は景気堅調を反映する場合があり、金上昇も「実質金利低下(株に追い風)」と「有事逃避(株に逆風)」の2面性を持つ。VIX・US10Y・ニュースヘッドラインと併せて文脈を判断する。",
+    },
+    6: {
+        "title": "Panel 6: 日本株親トレンド・市場広がり・為替 (日経平均 / TOPIX相対 / ドル円)",
+        "prefixes": ("Nikkei225 (", "TOPIX連動ETF", "USD/JPY ("),
+        "extra_prefix": "・日本株インデックス相対強弱",
+        "role": "日本株の主軸トレンド(日経平均＆SMA25)、東証全体の広がり(TOPIX相対軌道)、輸出採算・為替需給(ドル円)を一体把握する。",
+        "watch": "日経平均のSMA25割れ＋急激な円高(ドル円急落)は輸出・値がさ株の強い逆風。TOPIX相対がプラス優位なら内需・バリューへ資金拡散、マイナス優位なら半導体・値がさ主導の偏重相場。",
+        "caution": "為替介入警戒や日銀利上げ観測が強い局面では、ドル円上昇でも日本株が素直に連動しない場合がある。また休日明けは為替のみ日付先行するためタイトル基準日を確認する。",
+    },
+}
+
 st.session_state.setdefault("sel_panel", "VIX")
 st.session_state.setdefault("sel_period", "60D")
+st.session_state.setdefault("show_guide", False)
 
 
 def _set_panel(p: str):
@@ -51,13 +104,18 @@ def _set_panel(p: str):
 
 def _set_period(per: str):
     st.session_state["sel_period"] = per
+    st.session_state["show_guide"] = False
+
+
+def _toggle_guide():
+    st.session_state["show_guide"] = not st.session_state.get("show_guide", False)
 
 
 def _refresh_cache():
     st.cache_data.clear()
 
 
-# PWA横向き全画面向けに「左2列×5段ボタン（自動伸縮）＋右チャート(100dvh - 22px)」へ固定するCSS
+# PWA横向き全画面向けに「左2列×6段ボタン（自動伸縮）＋右チャート(100dvh - 22px)」へ固定するCSS
 st.markdown(
     """
     <style>
@@ -81,13 +139,13 @@ st.markdown(
         max-width: 100% !important;
     }
     div[data-testid="stVerticalBlock"] {
-        gap: 0.16rem !important;
+        gap: 0.14rem !important;
     }
     div[data-testid="stButton"] button {
-        padding: 0.10rem 0.20rem !important;
-        min-height: 1.90rem !important;
-        height: 2.10rem !important;
-        font-size: 0.80rem !important;
+        padding: 0.08rem 0.18rem !important;
+        min-height: 1.60rem !important;
+        height: 1.95rem !important;
+        font-size: 0.76rem !important;
         font-weight: 700 !important;
         line-height: 1.05 !important;
         white-space: nowrap !important;
@@ -108,12 +166,62 @@ st.markdown(
         object-fit: contain;
         display: block;
     }
-    .vix-summary-footer {
+    .guide-card {
+        background: #ffffff;
+        border: 1px solid #d1d5db;
+        border-left: 4px solid #1f77b4;
+        border-radius: 6px;
+        padding: 0.42rem 0.60rem;
+        font-size: 0.78rem;
+        line-height: 1.38;
+        color: #111827;
+    }
+    .guide-title {
+        font-size: 0.88rem;
+        font-weight: 700;
+        color: #0f172a;
+        margin-bottom: 0.28rem;
+        border-bottom: 1px solid #e5e7eb;
+        padding-bottom: 0.18rem;
+    }
+    .guide-metrics {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 4px;
+        padding: 0.28rem 0.42rem;
+        margin-bottom: 0.34rem;
+        font-size: 0.73rem;
+        line-height: 1.35;
+    }
+    .guide-metrics div {
+        margin-bottom: 0.12rem;
+    }
+    .guide-metrics div:last-child {
+        margin-bottom: 0;
+    }
+    .guide-sec {
+        margin-bottom: 0.24rem;
+    }
+    .guide-sec:last-child {
+        margin-bottom: 0;
+    }
+    .guide-badge {
+        display: inline-block;
+        font-weight: 700;
+        padding: 0.02rem 0.32rem;
+        border-radius: 3px;
+        margin-right: 0.30rem;
+        font-size: 0.72rem;
+    }
+    .b-role { background: #e0f2fe; color: #075985; }
+    .b-watch { background: #fee2e2; color: #991b1b; }
+    .b-caut { background: #fef3c7; color: #92400e; }
+    .panel-summary-footer {
         background: #f4f6f9;
         border-left: 3px solid #6a3d9a;
         border-radius: 3px;
         padding: 0.24rem 0.45rem;
-        font-size: 0.76rem;
+        font-size: 0.74rem;
         line-height: 1.32;
         color: #1f2937;
         margin-top: 0.22rem;
@@ -138,9 +246,9 @@ st.markdown(
             gap: 0.24rem !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(1) {
-            flex: 0 0 68px !important;
-            width: 68px !important;
-            min-width: 68px !important;
+            flex: 0 0 66px !important;
+            width: 66px !important;
+            min-width: 66px !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) {
             flex: 0 0 58px !important;
@@ -152,8 +260,8 @@ st.markdown(
             min-width: 0 !important;
         }
         div[data-testid="stButton"] button {
-            height: clamp(1.90rem, calc((100dvh - 48px) / 5), 3.2rem) !important;
-            min-height: 1.90rem !important;
+            height: clamp(1.60rem, calc((100dvh - 52px) / 6), 2.70rem) !important;
+            min-height: 1.60rem !important;
         }
     }
     @media (orientation: portrait) {
@@ -162,7 +270,7 @@ st.markdown(
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) div[data-testid="stVerticalBlock"] {
             flex-direction: row !important;
             flex-wrap: nowrap !important;
-            gap: 0.2rem !important;
+            gap: 0.16rem !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(1) div[data-testid="stElementContainer"],
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) div[data-testid="stElementContainer"] {
@@ -190,15 +298,30 @@ def _get_font_prop():
     return None
 
 
-def _extract_vix_summary_line(macro_text: str) -> str:
-    """data_fetcher.py Rev.9.10 の出力テキストからVIX期間構造＋超短期VIX9D/VIX行を抽出する。"""
+def _extract_panel_status_lines(macro_text: str, panel_id: int) -> tuple:
+    """data_fetcher.py Rev.9.11 の出力テキストから選択中パネル該当の指標行と補助行を抽出する。"""
+    spec = PANEL_GUIDE_MAP.get(panel_id, {})
+    prefixes = spec.get("prefixes", ())
+    extra_prefix = spec.get("extra_prefix", "")
+    metric_lines, extra_line = [], ""
     if not macro_text:
-        return "VIX期間構造データ未取得"
-    for line in macro_text.splitlines():
-        s = line.strip()
-        if s.startswith("・VIX期間構造レシオ"):
-            return s.lstrip("・").strip()
-    return "VIX期間構造データ未取得"
+        return metric_lines, extra_line
+
+    for raw in macro_text.splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if extra_prefix and s.startswith(extra_prefix):
+            extra_line = s.lstrip("・").strip()
+            continue
+        if " | " in s and any(s.startswith(pf) for pf in prefixes):
+            cols = [c.strip() for c in s.split("|")]
+            if len(cols) >= 10:
+                # 指標名 | 現在値 | 1D | 5D | Z | 状態判定 をコンパクト整形
+                metric_lines.append(f"{cols[0]}: {cols[1]} (1D:{cols[3]} / 5D:{cols[4]} / Z:{cols[7]}) → {cols[9]}")
+            else:
+                metric_lines.append(s)
+    return metric_lines, extra_line
 
 
 def _build_vix9d_short_tag(macro_df_dict: dict) -> str:
@@ -225,9 +348,9 @@ def _build_vix9d_short_tag(macro_df_dict: dict) -> str:
 
 
 def _compute_date_bounds(macro_df_dict: dict, tail_days: int) -> tuple:
-    """共通開始日・X軸最大日・株式現物基準日・為替先行注記を算出する（chart_maker.py Rev.6.4準拠）。"""
+    """共通開始日・X軸最大日・株式現物基準日・為替先行注記を算出する（chart_maker.py Rev.6.5準拠）。"""
     common_start_date, common_end_date = None, None
-    for ref_key in ["^VIX", "HYG", "^SOX", "^N225"]:
+    for ref_key in ["^VIX", "^GSPC", "HYG", "^SOX", "^N225"]:
         ref_df = macro_df_dict.get(ref_key)
         if isinstance(ref_df, pd.DataFrame) and not ref_df.empty and "Close" in ref_df.columns:
             ref_c = ref_df["Close"].dropna()
@@ -235,7 +358,7 @@ def _compute_date_bounds(macro_df_dict: dict, tail_days: int) -> tuple:
                 common_start_date, common_end_date = ref_c.tail(tail_days).index[0], ref_c.index[-1]
                 break
 
-    equity_ref_keys = ["^N225", "1306.T", "^VIX", "^VIX3M", "^VVIX", "^SKEW", "^MOVE", "HYG", "^SOX", "^TNX"]
+    equity_ref_keys = ["^N225", "1306.T", "^VIX", "^VIX3M", "^VVIX", "^SKEW", "^MOVE", "HYG", "^GSPC", "^SOX", "^TNX"]
     equity_last_dates = [
         macro_df_dict[k]["Close"].dropna().index[-1]
         for k in equity_ref_keys
@@ -271,7 +394,7 @@ def _compute_date_bounds(macro_df_dict: dict, tail_days: int) -> tuple:
 
 
 def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int) -> bytes | None:
-    """指定パネル（1〜5）をPWA横向き画面向けに単独描画し、PNGバイト列で返す。"""
+    """指定パネル（1〜6）をPWA横向き画面向けに単独描画し、PNGバイト列で返す。"""
     if not macro_df_dict:
         return None
 
@@ -283,6 +406,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             pass
 
     thresholds_meta = macro_df_dict.get("_thresholds", {})
+    us_rel_meta = macro_df_dict.get("_us_rel_meta") or {}
     jp_rel_meta = macro_df_dict.get("_jp_rel_meta") or {}
     common_start_date, plot_end_date, base_end_date, fx_note = _compute_date_bounds(macro_df_dict, tail_days)
 
@@ -404,19 +528,77 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
 
         elif panel_id == 4:
+            gspc_c, _, _, _ = _prep_series("^GSPC")
             sox_c, _, _, _ = _prep_series("^SOX")
             tnx_c, tnx_h, _, _ = _prep_series("^TNX")
-            if not sox_c.empty:
-                ax.plot(sox_c.index, sox_c.values, color="#1f77b4", lw=1.9, label=f"SOX 半導体指数 ({sox_c.iloc[-1]:.1f})")
-            _style_axis(ax, "SOX Index", "#1f77b4", "upper left", top_margin=0.20)
+            if not gspc_c.empty:
+                ax.plot(gspc_c.index, gspc_c.values, color="#1f77b4", lw=1.9, label=f"S&P500 ({gspc_c.iloc[-1]:.1f})")
+                gspc_df_raw = macro_df_dict.get("^GSPC")
+                gspc_all_c = gspc_df_raw["Close"].dropna() if (isinstance(gspc_df_raw, pd.DataFrame) and "Close" in gspc_df_raw.columns) else pd.Series(dtype=float)
+                if len(gspc_all_c) >= 25:
+                    gspc_sma25 = gspc_all_c.rolling(25).mean().reindex(gspc_c.index).dropna()
+                    if not gspc_sma25.empty:
+                        last_us_sma25 = float(gspc_sma25.iloc[-1])
+                        us_dev_pct = ((float(gspc_c.iloc[-1]) - last_us_sma25) / last_us_sma25) * 100.0
+                        ax.plot(
+                            gspc_sma25.index, gspc_sma25.values, color="#6a3d9a", lw=1.3, ls="--", alpha=0.88,
+                            label=f"S&P500 SMA25 ({last_us_sma25:.1f} | 乖離:{us_dev_pct:+.1f}%)",
+                        )
+                sox_df_raw = macro_df_dict.get("^SOX")
+                sox_all_c = sox_df_raw["Close"].dropna() if (isinstance(sox_df_raw, pd.DataFrame) and "Close" in sox_df_raw.columns) else pd.Series(dtype=float)
+                if not gspc_all_c.empty and not sox_all_c.empty:
+                    common_us_all = gspc_all_c.index.intersection(sox_all_c.index).sort_values()
+                    if len(common_us_all) >= 5:
+                        u_meta_start, u_meta_sp60 = us_rel_meta.get("start_date"), us_rel_meta.get("sp60")
+                        if tail_days == 60 and u_meta_start is not None:
+                            common_u_idx = common_us_all[common_us_all >= pd.Timestamp(u_meta_start)]
+                            u_lbl_span = "60日差"
+                        else:
+                            u_days_span = min(tail_days - 1, len(common_us_all) - 1)
+                            common_u_idx = common_us_all[-(u_days_span + 1):]
+                            u_lbl_span = f"{len(common_u_idx)}D差"
+                        if len(common_u_idx) >= 2:
+                            base_gspc = float(gspc_all_c.loc[common_u_idx[0]])
+                            base_sox = float(sox_all_c.loc[common_u_idx[0]])
+                            if base_gspc > 0 and base_sox > 0:
+                                sox_norm = sox_all_c.loc[common_u_idx] * (base_gspc / base_sox)
+                                if tail_days == 60 and u_meta_sp60 is not None and pd.notna(u_meta_sp60):
+                                    sp_us_disp = float(u_meta_sp60)
+                                else:
+                                    sp_us_disp = (
+                                        (float(sox_all_c.loc[common_u_idx[-1]]) / base_sox - 1.0)
+                                        - (float(gspc_all_c.loc[common_u_idx[-1]]) / base_gspc - 1.0)
+                                    ) * 100.0
+                                ax.plot(
+                                    sox_norm.index, sox_norm.values, color="#ff7f0e", lw=1.4, ls="-.", alpha=0.90,
+                                    label=f"SOX相対軌道 (対S&P500 {u_lbl_span}:{sp_us_disp:+.2f}%)",
+                                )
+                _style_axis(ax, "S&P 500", "#1f77b4", "upper left", top_margin=0.32)
+            else:
+                if not sox_c.empty:
+                    ax.plot(sox_c.index, sox_c.values, color="#1f77b4", lw=1.9, label=f"SOX 半導体指数 ({sox_c.iloc[-1]:.1f})")
+                _style_axis(ax, "SOX Index", "#1f77b4", "upper left", top_margin=0.22)
 
             if not tnx_c.empty:
                 ax_r = ax.twinx()
                 ax_r.plot(tnx_c.index, tnx_c.values, color="#e377c2", lw=1.8, label=f"米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高:{tnx_h.max():.2f}%)")
-                _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.20)
-            ax.set_title(f"Panel 4: SOX × 米10年債利回り {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+                _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.32 if not gspc_c.empty else 0.22)
+            ax.set_title(f"Panel 4: S&P500＆SOX相対軌道 × 米10年債利回り {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
 
         elif panel_id == 5:
+            cl_c, cl_h, _, _ = _prep_series("CL=F")
+            gc_c, gc_h, _, _ = _prep_series("GC=F")
+            if not cl_c.empty:
+                ax.plot(cl_c.index, cl_c.values, color="#8c564b", lw=1.9, label=f"WTI原油先物 (${cl_c.iloc[-1]:.2f} / {tail_days}D高:${cl_h.max():.2f})")
+            _style_axis(ax, "WTI Oil ($)", "#8c564b", "upper left", top_margin=0.22)
+
+            if not gc_c.empty:
+                ax_r = ax.twinx()
+                ax_r.plot(gc_c.index, gc_c.values, color="#b8860b", lw=1.8, label=f"金先物 Gold (${gc_c.iloc[-1]:.1f} / {tail_days}D高:${gc_h.max():.1f})")
+                _style_axis(ax_r, "Gold ($)", "#8b6508", "upper right", top_margin=0.22)
+            ax.set_title(f"Panel 5: WTI原油 × 金先物 (インフレ・有事逃避) {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+
+        elif panel_id == 6:
             n225_c, _, _, _ = _prep_series("^N225")
             usdjpy_c, usdjpy_h, _, _ = _prep_series("USDJPY=X")
             if not n225_c.empty:
@@ -473,7 +655,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                     label=f"ドル円 ({usdjpy_c.iloc[-1]:.2f}円 / {tail_days}D高:{usdjpy_h.max():.2f}円)",
                 )
                 _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.32)
-            ax.set_title(f"Panel 5: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
+            ax.set_title(f"Panel 6: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.2, fontweight="bold", pad=3)
 
         if common_start_date is not None and plot_end_date is not None:
             pad_days = 1 if tail_days <= 60 else (2 if tail_days <= 120 else 4)
@@ -511,15 +693,38 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
         plt.close(fig)
 
 
+def _render_guide_card_html(panel_id: int, metric_lines: list, extra_line: str) -> str:
+    """選択中パネルの定量ステータス＋解説ガイドHTMLを生成する。"""
+    spec = PANEL_GUIDE_MAP[panel_id]
+    m_rows = []
+    if extra_line:
+        m_rows.append(f"<div><b>▶ {html.escape(extra_line)}</b></div>")
+    for ml in metric_lines:
+        m_rows.append(f"<div>・{html.escape(ml)}</div>")
+    metrics_html = "".join(m_rows) if m_rows else "<div>・定量データ未取得</div>"
+
+    return (
+        f'<div class="guide-card">'
+        f'<div class="guide-title">📖 {html.escape(spec["title"])}</div>'
+        f'<div class="guide-metrics">{metrics_html}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-role">役割</span>{html.escape(spec["role"])}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-watch">警戒サイン</span>{html.escape(spec["watch"])}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-caut">注意点・ダマシ回避</span>{html.escape(spec["caution"])}</div>'
+        f"</div>"
+    )
+
+
 st.markdown(
-    '<div class="portrait-hint">📱 横向きにすると左操作バー＋チャート全体が1画面に収まります。</div>',
+    '<div class="portrait-hint">📱 横向きにすると左2列×6段操作バー＋チャート全体が1画面に収まります。</div>',
     unsafe_allow_html=True,
 )
 
 sel_panel = st.session_state["sel_panel"]
 sel_period = st.session_state["sel_period"]
+show_guide = st.session_state["show_guide"]
+sel_panel_id = PANEL_ID_MAP[sel_panel]
 
-# 左1列目: 5パネル切替 / 左2列目: 4期間切替＋更新 / 右メイン: 選択中パネル全高表示
+# 左1列目: 6パネル切替 / 左2列目: 4期間切替＋解説切替＋更新 / 右メイン: チャートまたは解説カード
 col_p, col_t, col_chart = st.columns([0.9, 0.8, 8.3], gap="small")
 
 with col_p:
@@ -538,11 +743,19 @@ with col_t:
         st.button(
             per_lbl,
             key=f"btn_t_{per_lbl}",
-            type="primary" if sel_period == per_lbl else "secondary",
+            type="primary" if (sel_period == per_lbl and not show_guide) else "secondary",
             on_click=_set_period,
             args=(per_lbl,),
             width="stretch",
         )
+    st.button(
+        "解説",
+        key="btn_guide",
+        help="選択中パネルの指標解説・定量ステータス切替",
+        type="primary" if show_guide else "secondary",
+        on_click=_toggle_guide,
+        width="stretch",
+    )
     st.button(
         "🔄",
         key="btn_refresh",
@@ -555,20 +768,26 @@ macro_text, macro_histories = "", {}
 with col_chart:
     with st.spinner("マクロデータ取得・描画中..."):
         macro_text, macro_histories = get_macro_data_and_history()
-    png_bytes = _render_single_panel_png(macro_histories, PANEL_ID_MAP[sel_panel], TAIL_DAYS_MAP[sel_period])
-    if png_bytes:
-        b64_img = base64.b64encode(png_bytes).decode("ascii")
-        st.markdown(
-            f'<div class="chart-stage"><img src="data:image/png;base64,{b64_img}" alt="{sel_panel}" /></div>',
-            unsafe_allow_html=True,
-        )
-    else:
-        st.warning(f"{sel_panel} のチャート描画データが不足しています。")
+    metric_lines, extra_line = _extract_panel_status_lines(macro_text, sel_panel_id)
 
-# VIX期間構造フルテキストはチャート直下へ退避（必要な時のみ下スクロールで確認）
-vix_summary_line = _extract_vix_summary_line(macro_text)
+    if show_guide:
+        st.markdown(_render_guide_card_html(sel_panel_id, metric_lines, extra_line), unsafe_allow_html=True)
+    else:
+        png_bytes = _render_single_panel_png(macro_histories, sel_panel_id, TAIL_DAYS_MAP[sel_period])
+        if png_bytes:
+            b64_img = base64.b64encode(png_bytes).decode("ascii")
+            st.markdown(
+                f'<div class="chart-stage"><img src="data:image/png;base64,{b64_img}" alt="{sel_panel}" /></div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.warning(f"{sel_panel} のチャート描画データが不足しています。")
+
+# チャート直下フッター（選択中パネルの定量サマリー：通常時は下スクロールで即確認可能）
 now_jst_str = datetime.now(JST).strftime("%Y/%m/%d %H:%M JST")
+footer_items = ([extra_line] if extra_line else []) + metric_lines
+footer_body = " ｜ ".join(html.escape(x) for x in footer_items) if footer_items else "定量データ未取得"
 st.markdown(
-    f'<div class="vix-summary-footer"><b>🌐 {now_jst_str}</b> ｜ {vix_summary_line}</div>',
+    f'<div class="panel-summary-footer"><b>🌐 {now_jst_str} [{html.escape(sel_panel)}]</b> ｜ {footer_body}</div>',
     unsafe_allow_html=True,
 )
