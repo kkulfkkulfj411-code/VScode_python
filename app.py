@@ -1,5 +1,5 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.15 高密度スリム版)
+# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.16 高密度スリム版)
 # 実装済仕様：起動時EDINET API自動監視＆案内バナー / OHLC dropna＆分割未調整ヒゲ自動除去 /
 #   期間別高安値の到達日付記(浮動小数点安全化) / ザラ場暫定出来高＆前日確定足比併記 /
 #   日本株yfinance決算予定日併記・米国株PEG/アナリスト補完 / fast_info & Dividends最終補完 /
@@ -20,7 +20,10 @@
 #   [Rev.9.14] マクロ14指標・6段チャート完全同期 / 米国株対指数RSへ対S&P500差(20D)を追加 /
 #   [Rev.9.15] 判定ロジックのスキル一元化(stock-swing-analyzer Rev.18同期):
 #              chat_prompt内の重複判定ルールを削除し、4段階判定・ハード3項目(青天井境界条件付)・
-#              ソフト6項目(4個以上重複で強制アラート待機)をスキル側へ完全委譲してスリム化
+#              ソフト6項目(4個以上重複で強制アラート待機)をスキル側へ完全委譲してスリム化 /
+#   [Rev.9.16] チャート数値誤認・日付ズレ根絶改修:
+#              日足BB20(±2σ/中央/現在値差/バンド幅/%B)、週足・1時間足SMA(25/75/200・傾き)＆BB20、
+#              および1時間足表示範囲(直近130本)の主要ピボット高安値・確定日付をテキスト出力へ追加
 # ==============================================================================
 from datetime import datetime, time as dt_time, timedelta, timezone
 import io, os, re, unicodedata, zipfile
@@ -118,6 +121,18 @@ def format_price(val, is_jp):
     if pd.isna(val):
         return "N/A"
     return str(int(round(float(val)))) if is_jp else f"{float(val):.2f}"
+
+
+def _format_signed_diff(target_val, base_val, is_jp: bool) -> str:
+    """基準値（現在値）から目標値までの符号付き差額文字列を返す。"""
+    if pd.isna(target_val) or pd.isna(base_val):
+        return "N/A"
+    unit = "円" if is_jp else "ドル"
+    diff = float(target_val) - float(base_val)
+    if is_jp:
+        d_int = int(round(diff))
+        return "±0円" if d_int == 0 else f"{'+' if d_int > 0 else ''}{d_int}{unit}"
+    return f"±0.00{unit}" if abs(diff) < 0.005 else f"{'+' if diff > 0 else ''}{diff:.2f}{unit}"
 
 
 def _is_intraday_unconfirmed(df_d, is_jp: bool) -> bool:
@@ -582,6 +597,155 @@ def _build_relative_performance_line(df_d: pd.DataFrame, macro_histories: dict, 
     return base_str + "\n"
 
 
+def _extract_bb20_values(df: pd.DataFrame) -> tuple:
+    """add_indicators生成済のBB20列を優先抽出し、未存在要素はta標準(ddof=0)で補完算出する。"""
+    if df is None or df.empty or "Close" not in df.columns or len(df) < 20:
+        return pd.NA, pd.NA, pd.NA
+
+    def _pick_col(candidates):
+        for c in candidates:
+            if c in df.columns:
+                val = df[c].iloc[-1]
+                if pd.notna(val):
+                    return float(val)
+        return pd.NA
+
+    bb_hi = _pick_col(("BB_HIGH", "BB_UPPER", "BBU_20_2.0", "BB_Upper", "bb_high"))
+    bb_mid = _pick_col(("BB_MID", "BB_MA", "BB_MIDDLE", "BBM_20_2.0", "SMA20", "bb_mid"))
+    bb_lo = _pick_col(("BB_LOW", "BB_LOWER", "BBL_20_2.0", "BB_Lower", "bb_low"))
+
+    if pd.isna(bb_hi) or pd.isna(bb_mid) or pd.isna(bb_lo):
+        close_s = pd.to_numeric(df["Close"], errors="coerce").dropna()
+        if len(close_s) >= 20:
+            calc_mid = float(close_s.tail(20).mean())
+            calc_std = float(close_s.tail(20).std(ddof=0))
+            if pd.isna(bb_mid):
+                bb_mid = calc_mid
+            if pd.isna(bb_hi):
+                bb_hi = calc_mid + 2.0 * calc_std
+            if pd.isna(bb_lo):
+                bb_lo = calc_mid - 2.0 * calc_std
+    return bb_hi, bb_mid, bb_lo
+
+
+def _build_daily_bb_line(df_d: pd.DataFrame, is_jp: bool) -> str:
+    """日足BB20(±2σ)の正確な水準・現在値差・バンド幅・%Bを1行テキスト化する。"""
+    bb_hi, bb_mid, bb_lo = _extract_bb20_values(df_d)
+    if pd.isna(bb_hi) or pd.isna(bb_mid) or pd.isna(bb_lo):
+        return "BB20(±2σ): N/A (データ期間不足)"
+    unit = "円" if is_jp else "ドル"
+    curr_close = float(df_d["Close"].iloc[-1])
+    bw_str = f"{((bb_hi - bb_lo) / bb_mid) * 100.0:.1f}%" if bb_mid > 0 else "N/A"
+    pct_b_str = f"{((curr_close - bb_lo) / (bb_hi - bb_lo)) * 100.0:.0f}%" if bb_hi > bb_lo else "N/A"
+    return (
+        f"+2σ: {format_price(bb_hi, is_jp)}{unit} (現在値から{_format_signed_diff(bb_hi, curr_close, is_jp)})"
+        f" | 中央(SMA20): {format_price(bb_mid, is_jp)}{unit} (現在値から{_format_signed_diff(bb_mid, curr_close, is_jp)})"
+        f" | -2σ: {format_price(bb_lo, is_jp)}{unit} (現在値から{_format_signed_diff(bb_lo, curr_close, is_jp)})"
+        f" | バンド幅: {bw_str} | %B: {pct_b_str}"
+    )
+
+
+def _build_compact_tf_summary(df: pd.DataFrame, is_jp: bool, include_osc: bool = False) -> str:
+    """週足・1時間足向けにSMA25/75/200(傾き記号付)およびBB20(±2σ)の最新数値を簡潔にまとめる。"""
+    if df is None or df.empty or "Close" not in df.columns:
+        return "データなし"
+    unit = "円" if is_jp else "ドル"
+    close_s = df["Close"]
+    sma_parts = []
+    for win in (25, 75, 200):
+        if len(close_s) >= win:
+            s_ma = close_s.rolling(win).mean()
+            curr_ma = s_ma.iloc[-1]
+            prev_ma = s_ma.iloc[-6] if len(close_s) >= win + 5 else pd.NA
+            if pd.notna(curr_ma):
+                if pd.notna(prev_ma):
+                    d = float(curr_ma) - float(prev_ma)
+                    arrow = "↗" if d > 0 else ("↘" if d < 0 else "→")
+                else:
+                    arrow = "-"
+                sma_parts.append(f"SMA{win}: {format_price(curr_ma, is_jp)}{unit}({arrow})")
+            else:
+                sma_parts.append(f"SMA{win}: N/A")
+        else:
+            sma_parts.append(f"SMA{win}: N/A(期間不足)")
+
+    bb_hi, bb_mid, bb_lo = _extract_bb20_values(df)
+    if pd.notna(bb_hi) and pd.notna(bb_mid) and pd.notna(bb_lo):
+        bb_str = (
+            f"BB20: +2σ {format_price(bb_hi, is_jp)}{unit}"
+            f" / 中央 {format_price(bb_mid, is_jp)}{unit}"
+            f" / -2σ {format_price(bb_lo, is_jp)}{unit}"
+        )
+    else:
+        bb_str = "BB20: N/A"
+
+    lines = [" | ".join(sma_parts)]
+    if include_osc:
+        latest = df.iloc[-1]
+        macd_digits = 1 if is_jp else 2
+        _fmt_m = lambda v: f"{float(v):.{macd_digits}f}" if pd.notna(v) else "N/A"
+        rsi_s = f"{round(float(latest['RSI']), 1)}" if pd.notna(latest.get("RSI")) else "N/A"
+        macd_s = f"{_fmt_m(latest.get('MACD_Line'))} / {_fmt_m(latest.get('MACD_Signal'))} / {_fmt_m(latest.get('MACD_Hist'))}"
+        lines.append(f"{bb_str} | RSI: {rsi_s} | MACD(線/Sig/Hist): {macd_s}")
+    else:
+        lines.append(bb_str)
+    return "\n".join(lines)
+
+
+def _build_hourly_pivots_block(df_h: pd.DataFrame, is_jp: bool, tail_bars: int = 130) -> str:
+    """1時間足チャート表示範囲(直近130本)の最高安値・主要ピボット高安値を確定日付付きで抽出する。"""
+    if df_h is None or df_h.empty:
+        return ""
+    sub = df_h.tail(tail_bars).copy()
+    if len(sub) < 5:
+        return ""
+
+    start_d = sub.index[0].strftime("%m/%d")
+    end_d = sub.index[-1].strftime("%m/%d")
+    _, _, rng_hi_lbl = _get_period_extreme_with_date(sub["High"], len(sub), True, is_jp, False)
+    _, _, rng_lo_lbl = _get_period_extreme_with_date(sub["Low"], len(sub), False, is_jp, False)
+
+    def _detect_pivots(col_name: str, is_high: bool, half_win: int = 6, min_gap: int = 8, max_items: int = 6) -> str:
+        vals = sub[col_name].astype(float).to_numpy()
+        n = len(vals)
+        raw_pts = []
+        for i in range(n):
+            lo_i, hi_i = max(0, i - half_win), min(n, i + half_win + 1)
+            seg = vals[lo_i:hi_i]
+            v = vals[i]
+            if (is_high and np.isclose(v, seg.max(), rtol=1e-9, atol=1e-9)) or (
+                not is_high and np.isclose(v, seg.min(), rtol=1e-9, atol=1e-9)
+            ):
+                raw_pts.append((i, v))
+
+        merged = []
+        for i, v in raw_pts:
+            if merged and (i - merged[-1][0]) < min_gap:
+                prev_i, prev_v = merged[-1]
+                if (is_high and v >= prev_v) or (not is_high and v <= prev_v):
+                    merged[-1] = (i, v)
+            else:
+                merged.append((i, v))
+
+        # 範囲全体の極値が必ず残るようにしつつ、最大max_items点（直近優先）へ収める
+        if len(merged) > max_items:
+            ext_idx = int(np.argmax(vals) if is_high else np.argmin(vals))
+            kept = merged[-max_items:]
+            if not any(abs(p[0] - ext_idx) < min_gap for p in kept):
+                kept = sorted([(ext_idx, float(vals[ext_idx]))] + kept[-(max_items - 1):], key=lambda x: x[0])
+            merged = kept
+
+        return ", ".join(f"{format_price(v, is_jp)}({sub.index[i].strftime('%m/%d')})" for i, v in merged)
+
+    piv_hi_str = _detect_pivots("High", True)
+    piv_lo_str = _detect_pivots("Low", False)
+    return (
+        f"表示範囲({start_d}〜{end_d}・{len(sub)}本): 最高値 {rng_hi_lbl} / 最安値 {rng_lo_lbl}\n"
+        f"主要ピボット高値(確定日付): {piv_hi_str or 'N/A'}\n"
+        f"主要ピボット安値(確定日付): {piv_lo_str or 'N/A'}"
+    )
+
+
 def build_us_extra_fundamentals(stock, info, close_price_num):
     def fmt_pct(key):
         val = info.get(key)
@@ -920,6 +1084,18 @@ if generate_button and stock_code:
         rel_perf_line = _build_relative_performance_line(df_d, macro_histories, is_jp)
         sma_summary_text, recent_10d_table_text = build_technical_summary_text(df_d, is_jp, is_intraday=is_intraday)
 
+        # [Rev.9.16] 日足BB20・週足/1時間足SMA＆BB20・1時間足主要ピボット確定日付を生成
+        daily_bb_line = _build_daily_bb_line(df_d, is_jp)
+        weekly_tf_text = _build_compact_tf_summary(df_w, is_jp, include_osc=False)
+        hourly_tf_text = _build_compact_tf_summary(df_h, is_jp, include_osc=True)
+        hourly_pivots_text = _build_hourly_pivots_block(df_h, is_jp, tail_bars=130)
+        hourly_section = (
+            f"[1時間足 最新テクニカル・主要ピボット（チャート直近130本・確定日付）]\n"
+            f"{hourly_tf_text}\n"
+            f"{hourly_pivots_text}\n\n"
+            if hourly_pivots_text else f"[1時間足 最新テクニカル]\n{hourly_tf_text}\n\n"
+        )
+
         try:
             raw_info = stock.info
             info = raw_info if isinstance(raw_info, dict) else {}
@@ -1026,6 +1202,9 @@ if generate_button and stock_code:
             f" | 最新RSI: {round(float(latest_d['RSI']), 1) if pd.notna(latest_d.get('RSI')) else 'N/A'}"
             f" | 最新MACD(線/Sig/Hist): {macd_summary_str}\n\n"
             f"[日足 移動平均線（現在値・乖離率・5日前比の傾き）]\n{sma_summary_text}\n\n"
+            f"[日足 ボリンジャーバンド(20日±2σ)]\n{daily_bb_line}\n\n"
+            f"[週足 最新テクニカル]\n{weekly_tf_text}\n\n"
+            f"{hourly_section}"
             f"[直近10営業日の時系列推移（日足ベース）]\n{recent_10d_table_text}\n"
         )
 
@@ -1073,7 +1252,7 @@ if st.session_state.generated_data:
     st.subheader("📱 ① Geminiチャット送信用の命令文（スキル自動発動＆タイトル・分析日反映用）")
     st.markdown("通常のGeminiチャット入力欄にコピー＆ペーストしてください（登録済みスキル `stock-swing-analyzer` が自動発動します）。")
 
-    # [Rev.9.15] 判定ロジック本体はスキル(stock-swing-analyzer Rev.18)へ一元化し、銘柄固有検索と動的出力指定のみを記述
+    # [Rev.9.15] 判定ロジック本体はスキル(stock-swing-analyzer Rev.18+)へ一元化し、銘柄固有検索と動的出力指定のみを記述
     if data.get("is_jp", True):
         search_focus = (
             f"・重点検索①（企業・需給・重要記事1〜2件深掘り）：「{data['name']}（{data['stock_code']}）」の最新決算・進捗度、"
