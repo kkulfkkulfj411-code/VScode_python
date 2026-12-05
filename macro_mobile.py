@@ -1,24 +1,27 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.2)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.3)
 # 目的：外出先スマホ横向き閲覧向けのマクロ6パネル・14指標専用ビューア（Streamlit Cloud並行デプロイ用）
-# 仕様：data_fetcher.py (Rev.9.11) の get_macro_data_and_history() を共有 /
+# 仕様：data_fetcher.py (Rev.9.12) の get_macro_data_and_history() を共有 /
 #       6パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.6) に完全準拠 /
 #       [Rev.1.1〜1.5] 選択中1パネル単独描画・左サイド2列マトリクス・PWA独立ウィンドウ最適化 /
 #       [Rev.2.0] 6パネル・14指標拡張（Panel4: S&P500＆SMA25＆SOX相対×US10Y / Panel5: WTI原油×金 /
 #                 Panel6: 日経＆TOPIX相対×USDJPY）＆ 左2列×6段マトリクス化 /
 #                 左2列目へ「解説」トグルボタン新設（選択中パネルの定量ステータス＋見方・注意点カード表示） /
-#                 下部フッターを選択中パネル連動の定量サマリー表示へ拡張 /
-#       [Rev.2.1] 最下段フッター(.panel-summary-footer)のStreamlit右下バッジ重なり回避：
-#                 横画面時は右1/5(最小170px)を空け縦スクロール許容、縦画面時は幅100%＋下余白退避 /
-#       [Rev.2.2] チャート描画へ text.parse_math=False (rc_context＋凡例Text個別指定) を適用し、
-#                 Panel5(WTI原油・金先物)凡例の$二重出現によるmathtext誤解釈・日本語文字化けを修正 /
-#                 解説カード・フッターのHTMLエスケープへ$エンティティ置換(&#36;)を追加しKaTeX誤解釈を予防
+#       [Rev.2.1] 最下段フッター(.panel-summary-footer)のStreamlit右下バッジ重なり回避 /
+#       [Rev.2.2] text.parse_math=False 適用によるPanel5凡例$文字化け修正 ＆ HTMLエスケープ$対策 /
+#       [Rev.2.3] data_fetcher.py Rev.9.12 完全同期：
+#                 ・_extract_panel_status_lines の split("|", 9) 修正により状態判定文の途中切断を解消＆構造化 /
+#                 ・フッターを詳細スクロール閲覧向けの項目別ブロック構成（総括段＋各指標3段カード）へ刷新 /
+#                 ・PANEL_GUIDE_MAP (Panel 1/4/6) へ 1D×5D方向混在・VIX9D新規/継続・20D基準＆60D乖離注記を反映 /
+#                 ・Panel 1タイトルの VIX9D/VIX を小数第4位・新規/継続切分け・基準日ズレ注記へ同期 /
+#                 ・Panel 4/6 の60D以外選択時の相対軌道凡例を「表示N本差」表記へ変更し20D=との誤認を防止
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
 import html
 import io
 import os
+import re
 import matplotlib.dates as mdates
 import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
@@ -46,15 +49,15 @@ PANEL_ID_MAP = {lbl: idx + 1 for idx, lbl in enumerate(PANEL_OPTIONS)}
 PERIOD_OPTIONS = ["20D", "60D", "120D", "1Y"]
 TAIL_DAYS_MAP = {"20D": 20, "60D": 60, "120D": 120, "1Y": 250}
 
-# 各パネルの役割・警戒パターン・注意点（stock-swing-analyzer の解釈基準と同期）
+# 各パネルの役割・警戒パターン・注意点（data_fetcher.py Rev.9.12 / stock-swing-analyzer 基準と同期）
 PANEL_GUIDE_MAP = {
     1: {
         "title": "Panel 1: 株式ボラティリティ・期間構造 (VIX / VIX3M / VIX9D)",
         "prefixes": ("VIX (", "VIX3M ("),
         "extra_prefix": "・VIX期間構造レシオ",
-        "role": "米国株の短期恐怖水準と、目先(VIX/VIX9D)と3ヶ月先(VIX3M)の歪みから機関の急落ヘッジ逼迫度を測る。",
-        "watch": "VIX/VIX3M > 1.00(逆転・特に1.05以上は本格パニック)、超短期VIX9D/VIX > 1.00、VIXの252日80%・90%基準線突破や20/30超え。",
-        "caution": "バックワーデーション中は逆指値のダマシ狩りに警戒。ただし比率が5日高値から収縮開始している局面はパニック一服・底打ちの兆候にもなるため方向性(前日比・5D差)とセットで確認する。",
+        "role": "米国株の短期恐怖水準(VIX絶対水準20/30)と、目先(VIX/VIX9D)対3ヶ月先(VIX3M)の歪みから機関の急落ヘッジ逼迫度を測る。",
+        "watch": "VIX/VIX3Mの5段階判定（1.05以上=本格パニック、1.00超=軽度逆転、0.98〜1.00=臨界フラット）、超短期VIX9D/VIX > 1.00の「新規逆転発生」vs「継続」、およびVIXの252日80%・90%基準線突破や20/30超え。",
+        "caution": "逆転中は逆指値のダマシ狩りに警戒。必ず前日比×5D差の「方向混在」と「5D高値からの収縮幅」を併読する。単日反落でも5D基調が拡大中なら楽観禁物、逆に5D高値から明確に収縮開始している局面はパニック一服・底打ち兆候にもなる。",
     },
     2: {
         "title": "Panel 2: 株式オプション内部構造・テールリスク (VVIX / SKEW)",
@@ -77,8 +80,8 @@ PANEL_GUIDE_MAP = {
         "prefixes": ("S&P500 (", "SOX (", "US10Y ("),
         "extra_prefix": "・米国株インデックス相対強弱",
         "role": "米国市場全体(S&P500＆SMA25)の地合い、半導体主導か否か(SOX相対軌道)、バリュエーション圧力(米10年債利回り)を統合確認する。",
-        "watch": "S&P500のSMA25割れ＋US10Y急騰(悪い金利上昇)はグロース・日本ハイテク株の強い逆風。SOX相対が大きく劣後していれば半導体固有の調整か資金ローテーションを判別できる。",
-        "caution": "US10Y上昇でもS&P500・SOXが揃って堅調なら景気拡大を映す「良い金利上昇」の可能性があるため、金利上昇単独で弱気判断しない。高ベータなSOXの乖離に引きずられずS&P500本体のSMA25位置を確認する。",
+        "watch": "S&P500のSMA25割れ＋US10Y急騰(悪い金利上昇)はグロース・日本ハイテク株の強い逆風。相対強弱ラベルは[20D基準]で判定されるため、60D基調との乖離注記や5D/1D急変と併せて半導体固有の調整か資金ローテーションかを判別する。",
+        "caution": "US10Y上昇でもS&P500・SOXが揃って堅調なら「良い金利上昇」の可能性がある。20Dの相対優位だけでリスクオン/オフを断定せず、60D基調（劣後圏からの戻しか優位圏での一服か）とS&P500本体のSMA25位置をセットで確認する。",
     },
     5: {
         "title": "Panel 5: コモディティ・インフレ/有事リスク (WTI原油 / 金先物)",
@@ -93,8 +96,8 @@ PANEL_GUIDE_MAP = {
         "prefixes": ("Nikkei225 (", "TOPIX連動ETF", "USD/JPY ("),
         "extra_prefix": "・日本株インデックス相対強弱",
         "role": "日本株の主軸トレンド(日経平均＆SMA25)、東証全体の広がり(TOPIX相対軌道)、輸出採算・為替需給(ドル円)を一体把握する。",
-        "watch": "日経平均のSMA25割れ＋急激な円高(ドル円急落)は輸出・値がさ株の強い逆風。TOPIX相対がプラス優位なら内需・バリューへ資金拡散、マイナス優位なら半導体・値がさ主導の偏重相場。",
-        "caution": "為替介入警戒や日銀利上げ観測が強い局面では、ドル円上昇でも日本株が素直に連動しない場合がある。また休日明けは為替のみ日付先行するためタイトル基準日を確認する。",
+        "watch": "日経平均のSMA25割れ＋急激な円高(ドル円急落)は輸出・値がさ株の強い逆風。相対強弱は[20D基準]でTOPIX優位(内需・バリュー拡散)か日経優位(値がさハイテク偏重)かを判定し、60D乖離注記と5D変化で資金移動の持続性を見る。",
+        "caution": "20Dと60Dで優位側が逆向きの場合は一時的なリバウンドか主役交代途上かを見極める必要がある。為替介入警戒や日銀利上げ観測が強い局面ではドル円と日本株が素直に連動しない点、休日明けは為替のみ日付先行する点にも注意。",
     },
 }
 
@@ -125,7 +128,7 @@ def _escape_html_safe(text: str) -> str:
     return html.escape(str(text)).replace("$", "&#36;")
 
 
-# PWA横向き全画面向けに「左2列×6段ボタン（自動伸縮）＋右チャート(100dvh - 22px)」へ固定するCSS
+# PWA横向き全画面向けに「左2列×6段ボタン＋右チャート(100dvh - 22px)」を維持しつつ、下部スクロール領域を項目別カード化
 st.markdown(
     """
     <style>
@@ -181,36 +184,30 @@ st.markdown(
         border: 1px solid #d1d5db;
         border-left: 4px solid #1f77b4;
         border-radius: 6px;
-        padding: 0.42rem 0.60rem;
-        font-size: 0.78rem;
-        line-height: 1.38;
+        padding: 0.45rem 0.65rem;
+        font-size: 0.80rem;
+        line-height: 1.42;
         color: #111827;
     }
     .guide-title {
-        font-size: 0.88rem;
+        font-size: 0.90rem;
         font-weight: 700;
         color: #0f172a;
-        margin-bottom: 0.28rem;
+        margin-bottom: 0.32rem;
         border-bottom: 1px solid #e5e7eb;
-        padding-bottom: 0.18rem;
+        padding-bottom: 0.20rem;
     }
     .guide-metrics {
         background: #f8fafc;
         border: 1px solid #e2e8f0;
-        border-radius: 4px;
-        padding: 0.28rem 0.42rem;
-        margin-bottom: 0.34rem;
-        font-size: 0.73rem;
-        line-height: 1.35;
-    }
-    .guide-metrics div {
-        margin-bottom: 0.12rem;
-    }
-    .guide-metrics div:last-child {
-        margin-bottom: 0;
+        border-radius: 5px;
+        padding: 0.34rem 0.48rem;
+        margin-bottom: 0.38rem;
+        font-size: 0.76rem;
+        line-height: 1.40;
     }
     .guide-sec {
-        margin-bottom: 0.24rem;
+        margin-bottom: 0.28rem;
     }
     .guide-sec:last-child {
         margin-bottom: 0;
@@ -218,28 +215,107 @@ st.markdown(
     .guide-badge {
         display: inline-block;
         font-weight: 700;
-        padding: 0.02rem 0.32rem;
+        padding: 0.03rem 0.36rem;
         border-radius: 3px;
-        margin-right: 0.30rem;
-        font-size: 0.72rem;
+        margin-right: 0.32rem;
+        font-size: 0.74rem;
     }
     .b-role { background: #e0f2fe; color: #075985; }
     .b-watch { background: #fee2e2; color: #991b1b; }
     .b-caut { background: #fef3c7; color: #92400e; }
+
+    /* 詳細確認用スクロールフッター（項目別カード構成） */
     .panel-summary-footer {
         box-sizing: border-box;
         width: 80%;
         max-width: calc(100% - 170px);
-        background: #f4f6f9;
-        border-left: 3px solid #6a3d9a;
-        border-radius: 3px;
-        padding: 0.24rem 0.45rem;
-        font-size: 0.74rem;
-        line-height: 1.32;
-        color: #1f2937;
-        margin-top: 0.22rem;
-        margin-bottom: 0.35rem;
+        background: #f8fafc;
+        border: 1px solid #d1d5db;
+        border-left: 4px solid #6a3d9a;
+        border-radius: 6px;
+        padding: 0.48rem 0.62rem;
+        font-size: 0.80rem;
+        line-height: 1.44;
+        color: #111827;
+        margin-top: 0.36rem;
+        margin-bottom: 1.2rem;
         word-break: break-word;
+    }
+    .footer-header {
+        font-size: 0.82rem;
+        font-weight: 700;
+        color: #1e293b;
+        padding-bottom: 0.28rem;
+        margin-bottom: 0.38rem;
+        border-bottom: 1px solid #cbd5e1;
+    }
+    .extra-box {
+        background: #eef2ff;
+        border: 1px solid #c7d2fe;
+        border-left: 3px solid #4f46e5;
+        border-radius: 4px;
+        padding: 0.34rem 0.48rem;
+        margin-bottom: 0.42rem;
+    }
+    .extra-main {
+        font-weight: 700;
+        color: #1e1b4b;
+        font-size: 0.80rem;
+    }
+    .extra-sub {
+        margin-top: 0.18rem;
+        padding-left: 0.45rem;
+        color: #334155;
+        font-size: 0.76rem;
+        line-height: 1.42;
+    }
+    .metric-block {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 5px;
+        padding: 0.34rem 0.48rem;
+        margin-bottom: 0.34rem;
+    }
+    .metric-block:last-child {
+        margin-bottom: 0;
+    }
+    .metric-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0.45rem;
+        margin-bottom: 0.18rem;
+    }
+    .metric-name {
+        font-weight: 700;
+        color: #0f172a;
+        font-size: 0.81rem;
+    }
+    .metric-val {
+        font-weight: 700;
+        color: #1d4ed8;
+        font-size: 0.85rem;
+    }
+    .metric-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.24rem;
+        margin-bottom: 0.20rem;
+    }
+    .m-chip {
+        display: inline-block;
+        background: #f1f5f9;
+        border: 1px solid #e2e8f0;
+        border-radius: 3px;
+        padding: 0.04rem 0.34rem;
+        font-size: 0.74rem;
+        color: #334155;
+        white-space: nowrap;
+    }
+    .metric-status {
+        font-size: 0.77rem;
+        color: #1f2937;
+        line-height: 1.38;
     }
     .portrait-hint {
         display: none;
@@ -317,14 +393,14 @@ def _get_font_prop():
     return None
 
 
-def _extract_panel_status_lines(macro_text: str, panel_id: int) -> tuple:
-    """data_fetcher.py Rev.9.11 の出力テキストから選択中パネル該当の指標行と補助行を抽出する。"""
+def _extract_panel_status_items(macro_text: str, panel_id: int) -> tuple:
+    """data_fetcher.py Rev.9.12 の出力テキストから選択中パネル該当の指標辞書リストと総括行を抽出する。"""
     spec = PANEL_GUIDE_MAP.get(panel_id, {})
     prefixes = spec.get("prefixes", ())
     extra_prefix = spec.get("extra_prefix", "")
-    metric_lines, extra_line = [], ""
+    metric_items, extra_line = [], ""
     if not macro_text:
-        return metric_lines, extra_line
+        return metric_items, extra_line
 
     for raw in macro_text.splitlines():
         s = raw.strip()
@@ -334,17 +410,97 @@ def _extract_panel_status_lines(macro_text: str, panel_id: int) -> tuple:
             extra_line = s.lstrip("・").strip()
             continue
         if " | " in s and any(s.startswith(pf) for pf in prefixes):
-            cols = [c.strip() for c in s.split("|")]
+            # 列9の状態判定文に「 | 」が含まれるため最大9回分割で途中切断を防止
+            cols = [c.strip() for c in s.split("|", 9)]
             if len(cols) >= 10:
-                # 指標名 | 現在値 | 1D | 5D | Z | 状態判定 をコンパクト整形
-                metric_lines.append(f"{cols[0]}: {cols[1]} (1D:{cols[3]} / 5D:{cols[4]} / Z:{cols[7]}) → {cols[9]}")
+                metric_items.append({
+                    "name": cols[0],
+                    "val": cols[1],
+                    "range": cols[2],
+                    "d1": cols[3],
+                    "d5": cols[4],
+                    "h5": cols[5],
+                    "d20": cols[6],
+                    "z": cols[7],
+                    "pos60": cols[8],
+                    "status": cols[9],
+                })
             else:
-                metric_lines.append(s)
-    return metric_lines, extra_line
+                metric_items.append({"raw": s})
+    return metric_items, extra_line
+
+
+def _render_extra_box_html(extra_line: str) -> str:
+    """VIX期間構造・日米相対強弱などの総括行を主判定と詳細補足へ整形したHTMLを返す。"""
+    if not extra_line:
+        return ""
+    main_part = extra_line
+    sub_lines = []
+
+    # パターン1: VIX期間構造の角括弧補足 [...] （＋日付ズレ注記 [※...]）を展開
+    m_brk = re.search(r"\s+\[(.+)\]$", extra_line)
+    if m_brk and ("VIX期間構造レシオ" in extra_line):
+        main_part = extra_line[: m_brk.start()].strip()
+        bracket_body = extra_line[m_brk.start():].strip()
+        for grp in re.findall(r"\[([^\]]+)\]", bracket_body):
+            for seg in grp.split(" | "):
+                seg_clean = seg.strip()
+                if seg_clean:
+                    sub_lines.append(seg_clean)
+    # パターン2: 日米インデックス相対強弱は「→」で数値部と判定部へ2段分割
+    elif " → " in extra_line:
+        left, right = extra_line.split(" → ", 1)
+        main_part = f"{left.strip()}"
+        sub_lines.append(f"判定: {right.strip()}")
+
+    sub_html = ""
+    if sub_lines:
+        rows_html = "".join(f"<div>・{_escape_html_safe(line)}</div>" for line in sub_lines)
+        sub_html = f'<div class="extra-sub">{rows_html}</div>'
+
+    return (
+        f'<div class="extra-box">'
+        f'<div class="extra-main">▶ {_escape_html_safe(main_part)}</div>'
+        f"{sub_html}"
+        f"</div>"
+    )
+
+
+def _render_metric_blocks_html(metric_items: list) -> str:
+    """抽出済み指標辞書リストを1指標1ブロックの見やすいHTMLカード群へ変換する。"""
+    if not metric_items:
+        return '<div class="metric-block">定量データ未取得</div>'
+
+    blocks = []
+    for item in metric_items:
+        if "raw" in item:
+            blocks.append(f'<div class="metric-block">{_escape_html_safe(item["raw"])}</div>')
+            continue
+        chips = [
+            f"1D: {item['d1']}",
+            f"5D: {item['d5']}",
+            f"20D: {item['d20']}",
+            f"Z: {item['z']}",
+            f"60日位置: {item['pos60']}",
+        ]
+        if item.get("h5") and item["h5"] != "-":
+            chips.append(f"5D高: {item['h5']}")
+        chips_html = "".join(f'<span class="m-chip">{_escape_html_safe(c)}</span>' for c in chips)
+        blocks.append(
+            f'<div class="metric-block">'
+            f'<div class="metric-head">'
+            f'<span class="metric-name">{_escape_html_safe(item["name"])}</span>'
+            f'<span class="metric-val">{_escape_html_safe(item["val"])}</span>'
+            f"</div>"
+            f'<div class="metric-chips">{chips_html}</div>'
+            f'<div class="metric-status">判定: {_escape_html_safe(item["status"])}</div>'
+            f"</div>"
+        )
+    return "".join(blocks)
 
 
 def _build_vix9d_short_tag(macro_df_dict: dict) -> str:
-    """Panel 1 タイトル併記用の超短期 VIX9D/VIX 短縮タグを生成する。"""
+    """Panel 1 タイトル併記用の超短期 VIX9D/VIX 短縮タグを生成する（data_fetcher.py Rev.9.12 同期）。"""
     vix_df = macro_df_dict.get("^VIX")
     vix9d_df = macro_df_dict.get("_vix9d")
     if (
@@ -362,8 +518,20 @@ def _build_vix9d_short_tag(macro_df_dict: dict) -> str:
     if pd.isna(val9) or pd.isna(val30) or val30 <= 0:
         return ""
     r9 = val9 / val30
-    st9 = "逆転" if r9 > 1.0 else ("フラット" if r9 >= 0.96 else "正常")
-    return f" | VIX9D/VIX:{r9:.3f}({st9})"
+    prev_inv = None
+    if len(common) >= 2:
+        pdt = common[-2]
+        pv9, pv30 = float(v9.loc[pdt]), float(v30.loc[pdt])
+        if pd.notna(pv9) and pd.notna(pv30) and pv30 > 0:
+            prev_inv = (pv9 / pv30) > 1.0
+    if r9 > 1.0:
+        st9 = "逆転継続" if prev_inv is True else ("逆転発生" if prev_inv is False else "逆転")
+    elif r9 >= 0.96:
+        st9 = "フラット"
+    else:
+        st9 = "正常"
+    dt_note = f"/{dt.strftime('%m/%d')}基準" if dt != v30.index[-1] else ""
+    return f" | VIX9D/VIX:{r9:.4f}({st9}{dt_note})"
 
 
 def _compute_date_bounds(macro_df_dict: dict, tail_days: int) -> tuple:
@@ -509,7 +677,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                             _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.30)
                             ratio_tag = f" | 比:{ratio_s.iloc[-1]:.4f}"
                 v9_tag = _build_vix9d_short_tag(macro_df_dict)
-                ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.2, fontweight="bold", pad=3)
+                ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.0, fontweight="bold", pad=3)
 
             elif panel_id == 2:
                 vvix_c, vvix_h, vvix_warn, vvix_alert = _prep_series("^VVIX")
@@ -580,7 +748,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                             else:
                                 u_days_span = min(tail_days - 1, len(common_us_all) - 1)
                                 common_u_idx = common_us_all[-(u_days_span + 1):]
-                                u_lbl_span = f"{len(common_u_idx)}D差"
+                                u_lbl_span = f"表示{len(common_u_idx)}本差"
                             if len(common_u_idx) >= 2:
                                 base_gspc = float(gspc_all_c.loc[common_u_idx[0]])
                                 base_sox = float(sox_all_c.loc[common_u_idx[0]])
@@ -653,7 +821,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                             else:
                                 days_span = min(tail_days - 1, len(common_jp_all) - 1)
                                 common_t_idx = common_jp_all[-(days_span + 1):]
-                                lbl_span = f"{len(common_t_idx)}D差"
+                                lbl_span = f"表示{len(common_t_idx)}本差"
                             if len(common_t_idx) >= 2:
                                 base_n225 = float(n225_all_c.loc[common_t_idx[0]])
                                 base_topix = float(topix_all_c.loc[common_t_idx[0]])
@@ -717,23 +885,29 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             plt.close(fig)
 
 
-def _render_guide_card_html(panel_id: int, metric_lines: list, extra_line: str) -> str:
+def _render_guide_card_html(panel_id: int, metric_items: list, extra_line: str) -> str:
     """選択中パネルの定量ステータス＋解説ガイドHTMLを生成する。"""
     spec = PANEL_GUIDE_MAP[panel_id]
-    m_rows = []
-    if extra_line:
-        m_rows.append(f"<div><b>▶ {_escape_html_safe(extra_line)}</b></div>")
-    for ml in metric_lines:
-        m_rows.append(f"<div>・{_escape_html_safe(ml)}</div>")
-    metrics_html = "".join(m_rows) if m_rows else "<div>・定量データ未取得</div>"
+    metrics_inner = _render_extra_box_html(extra_line) + _render_metric_blocks_html(metric_items)
 
     return (
         f'<div class="guide-card">'
         f'<div class="guide-title">📖 {_escape_html_safe(spec["title"])}</div>'
-        f'<div class="guide-metrics">{metrics_html}</div>'
+        f'<div class="guide-metrics">{metrics_inner}</div>'
         f'<div class="guide-sec"><span class="guide-badge b-role">役割</span>{_escape_html_safe(spec["role"])}</div>'
         f'<div class="guide-sec"><span class="guide-badge b-watch">警戒サイン</span>{_escape_html_safe(spec["watch"])}</div>'
         f'<div class="guide-sec"><span class="guide-badge b-caut">注意点・ダマシ回避</span>{_escape_html_safe(spec["caution"])}</div>'
+        f"</div>"
+    )
+
+
+def _render_footer_html(now_jst_str: str, sel_panel: str, metric_items: list, extra_line: str) -> str:
+    """詳細確認時スクロール閲覧向けの項目別ブロックフッターHTMLを生成する。"""
+    body_html = _render_extra_box_html(extra_line) + _render_metric_blocks_html(metric_items)
+    return (
+        f'<div class="panel-summary-footer">'
+        f'<div class="footer-header">🌐 {_escape_html_safe(now_jst_str)} [{_escape_html_safe(sel_panel)}] 定量詳細ステータス</div>'
+        f"{body_html}"
         f"</div>"
     )
 
@@ -789,13 +963,14 @@ with col_t:
     )
 
 macro_text, macro_histories = "", {}
+metric_items, extra_line = [], ""
 with col_chart:
     with st.spinner("マクロデータ取得・描画中..."):
         macro_text, macro_histories = get_macro_data_and_history()
-    metric_lines, extra_line = _extract_panel_status_lines(macro_text, sel_panel_id)
+    metric_items, extra_line = _extract_panel_status_items(macro_text, sel_panel_id)
 
     if show_guide:
-        st.markdown(_render_guide_card_html(sel_panel_id, metric_lines, extra_line), unsafe_allow_html=True)
+        st.markdown(_render_guide_card_html(sel_panel_id, metric_items, extra_line), unsafe_allow_html=True)
     else:
         png_bytes = _render_single_panel_png(macro_histories, sel_panel_id, TAIL_DAYS_MAP[sel_period])
         if png_bytes:
@@ -807,11 +982,9 @@ with col_chart:
         else:
             st.warning(f"{sel_panel} のチャート描画データが不足しています。")
 
-# チャート直下フッター（選択中パネルの定量サマリー：横画面時は右1/5を空けて右下バッジを回避）
+# チャート直下フッター（詳細確認時スクロール閲覧用：項目別ブロック構成・右下バッジ回避維持）
 now_jst_str = datetime.now(JST).strftime("%Y/%m/%d %H:%M JST")
-footer_items = ([extra_line] if extra_line else []) + metric_lines
-footer_body = " ｜ ".join(_escape_html_safe(x) for x in footer_items) if footer_items else "定量データ未取得"
 st.markdown(
-    f'<div class="panel-summary-footer"><b>🌐 {now_jst_str} [{_escape_html_safe(sel_panel)}]</b> ｜ {footer_body}</div>',
+    _render_footer_html(now_jst_str, sel_panel, metric_items, extra_line),
     unsafe_allow_html=True,
 )
