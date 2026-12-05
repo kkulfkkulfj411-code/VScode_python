@@ -1,9 +1,9 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.13 高密度スリム版)
+# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.14 高密度スリム版)
 # 実装済仕様：起動時EDINET API自動監視＆案内バナー / OHLC dropna＆分割未調整ヒゲ自動除去 /
 #   期間別高安値の到達日付記(浮動小数点安全化) / ザラ場暫定出来高＆前日確定足比併記 /
 #   日本株yfinance決算予定日併記・米国株PEG/アナリスト補完 / fast_info & Dividends最終補完 /
-#   LSEGレポート併用プロンプト対応 / マクロ13指標表＆マクロ5段チャート(11指標)連動 /
+#   LSEGレポート併用プロンプト対応 / マクロ14指標表＆マクロ6段チャート(14指標)連動 /
 #   世界情勢・日米金融政策・日本の国策RSS(4カテゴリ独立・出典付)統合＆15営業日イベント2段階切り分け /
 #   重要ニュース1〜2件のピンポイント本文深掘り検索指示 / 資金500万円許容損失基準＆推奨株数判定 /
 #   勝率・第1抵抗線手前利確(1.2〜3.0ATR・ブレイクアウト逆指値独立RR検証・青天井例外付)・約定実現性(1.2ATR以内)最優先 /
@@ -19,7 +19,9 @@
 #              dividendYield単位正規化ガード追加 / 米国株MACD表示の小数2桁化 /
 #   [Rev.9.12] スキルRev.16完全同期(VIX期間構造5段階・変化方向・超短期VIX9D/VIX＆自動逆指値買い条件細分化) /
 #              サイドバー外部調査リンクへTradingView時間足別直リンク(週/日/1h)を実装 /
-#   [Rev.9.13] サイドバーTradingView時間足別直リンクを日米出し分けへ変更(日本株:週/日、米国株:週/日/1h)
+#   [Rev.9.13] サイドバーTradingView時間足別直リンクを日米出し分けへ変更(日本株:週/日、米国株:週/日/1h) /
+#   [Rev.9.14] マクロ14指標・6段チャート完全同期(スピナー・見出し・chat_promptのPanel1〜6＆SKEWフィルター明記) /
+#              米国株対指数RS(_build_relative_performance_line)へ対S&P500差(20D)を追加
 # ==============================================================================
 from datetime import datetime, time as dt_time, timedelta, timezone
 import io, os, re, unicodedata, zipfile
@@ -569,9 +571,14 @@ def _build_relative_performance_line(df_d: pd.DataFrame, macro_histories: dict, 
         if vs_parts:
             return f"{base_str} | {' / '.join(vs_parts)}\n"
     else:
-        sox20 = _idx_ret20("^SOX")
+        g20, sox20 = _idx_ret20("^GSPC"), _idx_ret20("^SOX")
+        vs_parts = []
+        if r20 is not None and g20 is not None:
+            vs_parts.append(f"対S&P500差(20D): {r20 - g20:+.2f}%")
         if r20 is not None and sox20 is not None:
-            return f"{base_str} | 対SOX指数差(20D): {r20 - sox20:+.2f}%\n"
+            vs_parts.append(f"対SOX指数差(20D): {r20 - sox20:+.2f}%")
+        if vs_parts:
+            return f"{base_str} | {' / '.join(vs_parts)}\n"
 
     return base_str + "\n"
 
@@ -808,7 +815,7 @@ if generate_button and stock_code:
     st.session_state.cache_cleared_time = None
     ticker = f"{stock_code}.T" if is_jp else stock_code.upper()
 
-    with st.spinner("市場データ・マクロボラティリティ(13指標)・世界情勢/政策ヘッドラインの取得とチャート画像4枚を生成中..."):
+    with st.spinner("市場データ・マクロボラティリティ(14指標)・世界情勢/政策ヘッドラインの取得とチャート画像4枚を生成中..."):
         macro_text, macro_histories = get_macro_data_and_history()
         macro_policy_news_str = get_macro_policy_news()
         stock, df_w, df_d, df_h = get_fresh_ticker_and_history(ticker, is_jp=is_jp, use_repair=use_repair)
@@ -1080,9 +1087,12 @@ if st.session_state.generated_data:
             "『②6〜15営業日先の月次指標（雇用統計・CPI・SQ）＝平時VIX下（通常〜平穏圏・コンタンゴ・超短期VIX9D/VIX正常）では見送り要件とせず約定後の含み益1.5×ATR未満撤退ルール（前営業日後場撤退）で管理（同期間の決算・中銀会合はイベント前撤退前提で慎重判定）』の2段階で切り分けること。"
             "あわせて所属セクターに対する日本政府の国策・補助金・規制や米通商政策の影響を検索・評価しつつ、"
             "すでに株価へ織り込み済み（材料出尽くし高値圏）でないかをWTI原油(CL=F)・金(GC=F)・VIX・対指数RS・52週高値比の数値で裏付け検証すること。\n"
-            "・マクロ13指標表＆5段チャート（改定案A：11指標）＆対指数RS統合評価：Panel1のVIX期間構造（5段階強度・前日比/5D差/5D高値の変化方向・VIX絶対水準・超短期VIX9D/VIX逆転有無・短縮取引日等の流動性歪み）、"
-            "Panel2(VVIX×SKEW)のオプション警戒感、Panel3(MOVE×HYG)のクレジット歪み、"
-            "WTI原油・金先物の実物インフレ/有事動向、およびPanel5(日経平均＆日経SMA25＆TOPIX相対軌道[1306.T]×ドル円)から『値がさハイテク主導か内需・東証全体への資金流入か』を判定し、本銘柄の対日経・対TOPIX相対強弱と照合すること。\n"
+            "・マクロ14指標表＆6段チャート（改定案B：14指標）＆対指数RS統合評価：Panel1のVIX期間構造（5段階強度・前日比/5D差/5D高値の変化方向・VIX絶対水準・超短期VIX9D/VIX逆転有無・短縮取引日等の流動性歪み）、"
+            "Panel2(VVIX×SKEW)のオプション警戒感（ただしSKEW急上昇・高止まりは単独で見送り確定とせず、VIX/VIX3M悪化・VVIX急騰・主要指数SMA25割れ等と重なった際の警戒度引き上げフィルターとして機能させること）、"
+            "Panel3(MOVE×HYG)のクレジット歪み、"
+            "Panel4(S&P500＆SMA25＆SOX相対軌道×US10Y)の米国親トレンド・半導体主導有無・金利圧力、"
+            "Panel5(WTI原油×金先物)の実物インフレ/有事逃避動向、"
+            "およびPanel6(日経平均＆日経SMA25＆TOPIX相対軌道[1306.T]×ドル円)から『値がさハイテク主導か内需・東証全体への資金流入か』を判定し、本銘柄の対日経・対TOPIX相対強弱と照合すること。\n"
             "・LSEGレポートPDF追加添付時：Q1/Q2単体の表面的な業績スコアと通期EPS予想修正トレンドの乖離（計上時期偏重の有無）、"
             "コンセンサス目標株価レンジ（最高・平均・最低）、対日経225ベータ・相関、過去10年月次リターン季節性を統合評価すること。"
         )
@@ -1101,9 +1111,10 @@ if st.session_state.generated_data:
             "（当該銘柄決算・FOMC・米雇用統計・米CPI・米SQ日・主要政治/通商日程）を必ずGoogle検索で特定し、"
             "『①直近5営業日以内の決算・FOMC＝原則見送り』、"
             "『②6〜15営業日先の月次指標（雇用統計・CPI・SQ）＝平時VIX下（通常〜平穏圏・コンタンゴ・超短期VIX9D/VIX正常）では見送り要件とせず約定後の含み益1.5×ATR未満撤退ルールで管理（同期間の決算・FOMCはイベント前撤退前提で慎重判定）』の2段階で切り分けること。"
-            "あわせて所属セクターに対する米通商政策（関税・対中輸出規制・補助金等）の影響を検索し、すでに株価へ織り込み済みでないかをWTI原油(CL=F)・金(GC=F)・VIX・対SOX指数RSの数値で裏付け検証すること。\n"
-            "・マクロ13指標表＆5段チャート（改定案A：11指標）統合評価：Panel1のVIX期間構造（5段階強度・変化方向・VIX絶対水準・超短期VIX9D/VIX逆転有無）、"
-            "Panel2(VVIX×SKEW)、Panel3(MOVE×HYG)、Panel4(SOX×US10Y)、およびWTI原油・金先物の連動性と本銘柄の対指数相対強弱を照合すること。"
+            "あわせて所属セクターに対する米通商政策（関税・対中輸出規制・補助金等）の影響を検索し、すでに株価へ織り込み済みでないかをWTI原油(CL=F)・金(GC=F)・VIX・対S&P500/対SOX指数RSの数値で裏付け検証すること。\n"
+            "・マクロ14指標表＆6段チャート（改定案B：14指標）統合評価：Panel1のVIX期間構造（5段階強度・変化方向・VIX絶対水準・超短期VIX9D/VIX逆転有無）、"
+            "Panel2(VVIX×SKEW：SKEW急上昇は単独見送り確定とせずVIX系悪化・SMA25割れ重複時の警戒度引き上げフィルター扱い)、"
+            "Panel3(MOVE×HYG)、Panel4(S&P500＆SMA25＆SOX相対軌道×US10Y)、Panel5(WTI原油×金先物)の連動性と本銘柄の対S&P500・対SOX相対強弱を照合すること。"
         )
         position_size_rule = (
             "・資金管理基準（総資金500万円・米国株1株単位売買）：1トレードの許容損失は『理想1%＝5万円以内（上限2%＝10万円以内）』とする。"
@@ -1151,5 +1162,5 @@ if st.session_state.generated_data:
             st.image(charts["h"], width="stretch")
 
     if charts.get("m"):
-        st.markdown("**🌐 グローバルマクロ＆ボラティリティ統合チャート（11指標・直近60営業日・X軸完全同期）**")
+        st.markdown("**🌐 グローバルマクロ＆ボラティリティ統合チャート（6段14指標・直近60営業日・X軸完全同期）**")
         st.image(charts["m"], width="stretch")
