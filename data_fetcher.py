@@ -1,5 +1,5 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - data_fetcher.py (完全版 v2026.11 Rev.9.9 高密度スリム版)
+# AI株式分析データジェネレーター - data_fetcher.py (完全版 v2026.11 Rev.9.10 高密度スリム版)
 # 実装済仕様：東証年末年始の振替休日誤判定修正 / 日本株ファンダ5段階フォールバック /
 #            取得失敗・市場区分N/A時の非キャッシュ保護 / EDINET API稼働日フィルタ＆1日目Fail-Fast /
 #            EDINETキー種別自動判別(金融庁公式v2 ＆ 民間EDINET DB v1両対応・ROE自動補完) /
@@ -22,13 +22,16 @@
 #            [Rev.9.9] VIX期間構造レシオ改修(パターンB): 丸め前生数値による厳密判定＆小数第4位表記 /
 #                      5段階強度分離(本格1.05以上/軽度1.00超/臨界フラット0.98〜1.00/フラット化/コンタンゴ) /
 #                      前日比・5D差・5D高値からの方向性判定＆VIX絶対水準注記を同一行併記 /
-#                      ^VIX9D裏側取得(CBOE CSV補完付・_vix9d隔離格納)による超短期VIX9D/VIX補助併記
+#                      ^VIX9D裏側取得(CBOE CSV補完付・_vix9d隔離格納)による超短期VIX9D/VIX補助併記 /
+#            [Rev.9.10] RSSニュース日時表記統一(_format_rss_pub_jst新設): get_macro_policy_news ＆ get_news の
+#                       公開日時をJST変換し文頭 [YYYY/MM/DD(曜) HH:MM] へ統一＆カテゴリ/採用枠内の新着順ソート化
 # ==============================================================================
 import calendar
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 from datetime import date, time as dt_time, timedelta, timezone
 import difflib
+from email.utils import parsedate_to_datetime
 import io
 import re
 import time
@@ -50,6 +53,7 @@ except ImportError:
   HAS_CURL_CFFI = False
 
 JST = timezone(timedelta(hours=9))
+_WEEKDAYS_JP = ("月", "火", "水", "木", "金", "土", "日")
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -169,6 +173,37 @@ def _calc_market_weekday_lag(last_dt: date, target_tz: str, cutoff_time: dt_time
   if ref_d <= last_dt:
     return 0
   return sum(1 for i in range(1, (ref_d - last_dt).days + 1) if (last_dt + timedelta(days=i)).weekday() < 5)
+
+
+def _format_rss_pub_jst(entry) -> tuple:
+  """RSSエントリの公開日時をJSTの西暦＋日本語曜日＋時刻表記（[YYYY/MM/DD(曜) HH:MM]）とUnix秒へ変換する。"""
+  dt_jst = None
+  for key in ("published", "updated"):
+    raw_val = entry.get(key)
+    if not raw_val:
+      continue
+    try:
+      dt_obj = parsedate_to_datetime(str(raw_val).strip())
+      if dt_obj is not None:
+        if dt_obj.tzinfo is None:
+          dt_obj = dt_obj.replace(tzinfo=timezone.utc)
+        dt_jst = dt_obj.astimezone(JST)
+        break
+    except Exception:
+      pass
+  if dt_jst is None:
+    for key in ("published_parsed", "updated_parsed"):
+      st_val = entry.get(key)
+      if st_val:
+        try:
+          dt_jst = datetime.datetime.fromtimestamp(calendar.timegm(st_val), tz=JST)
+          break
+        except Exception:
+          pass
+  if dt_jst is None:
+    return "[日付不明]", 0.0
+  wd = _WEEKDAYS_JP[dt_jst.weekday()]
+  return f"[{dt_jst.strftime('%Y/%m/%d')}({wd}) {dt_jst.strftime('%H:%M')}]", dt_jst.timestamp()
 
 
 def get_dynamic_jp_holidays(year: int) -> set:
@@ -730,11 +765,11 @@ def get_macro_policy_news() -> str:
         src_name = ((src_obj.get("title") if isinstance(src_obj, dict) else "") or (parts[1].strip() if len(parts) > 1 else "") or "ニュース配信").strip()
         if not title or any(bs in src_name or bs in raw_title for bs in blacklist_sources) or any(bw in title for bw in blacklist_words):
           continue
-        pub = entry.get("published", "")[:16]
+        pub_lbl, pub_ts = _format_rss_pub_jst(entry)
         is_pref = any(ps in src_name or ps in raw_title for ps in preferred_sources)
-        candidates.append((0 if is_pref else 1, title, f"・{tag} {title} [出典: {src_name}] ({pub})"))
-      candidates.sort(key=lambda x: x[0])
-      return [(t, l) for _, t, l in candidates]
+        candidates.append((0 if is_pref else 1, -pub_ts, pub_ts, title, f"・{pub_lbl} {tag} {title} [出典: {src_name}]"))
+      candidates.sort(key=lambda x: (x[0], x[1]))
+      return [(pub_ts, t, l) for _, _, pub_ts, t, l in candidates]
     return (_parse_query(q_recent) or _parse_query(q_fallback))[: limit + 2]
 
   results_by_idx = {}
@@ -759,14 +794,15 @@ def get_macro_policy_news() -> str:
 
   for idx in sorted(results_by_idx.keys()):
     cand_list, lim = results_by_idx[idx]
-    cat_count = 0
-    for title, line in cand_list:
+    cat_items = []
+    for pub_ts, title, line in cand_list:
       if not _is_duplicate_topic(title):
         seen_titles.append(re.sub(r"[\s ・、。「」『』（）()【】\[\]―-]+", "", title))
-        unique_lines.append(line)
-        cat_count += 1
-        if cat_count >= lim:
+        cat_items.append((pub_ts, line))
+        if len(cat_items) >= lim:
           break
+    cat_items.sort(key=lambda x: x[0], reverse=True)
+    unique_lines.extend(line for _, line in cat_items)
   return "\n".join(unique_lines) if unique_lines else "・直近のマクロ・金融政策・国策に関する主要ヘッドラインは取得されませんでした（Step 0のGoogle検索で補完してください）。"
 
 
@@ -986,11 +1022,14 @@ def get_news(company_name, is_jp, edinet_reasons=None):
         raw_title = getattr(entry, "title", "")
         parts = raw_title.rsplit(" - ", 1)
         title = parts[0].strip()
+        if not title:
+          continue
         src_obj = entry.get("source")
         src_name = ((src_obj.get("title") if isinstance(src_obj, dict) else "") or (parts[1].strip() if len(parts) > 1 else "") or "ニュース配信").strip()
         if filter_jp and not (company_name in title or any(kw in title for kw in ["TOPIX", "再編", "決算", "配当", "株", "業績", "アナリスト", "レーティング", "目標"])):
           continue
-        items.append(f"■ {prefix}{title} [出典: {src_name}] ({entry.get('published', '')[:16]})")
+        pub_lbl, pub_ts = _format_rss_pub_jst(entry)
+        items.append((pub_ts, title, f"■ {pub_lbl} {prefix}{title} [出典: {src_name}]"))
     except Exception:
       pass
     return items
@@ -1010,12 +1049,12 @@ def get_news(company_name, is_jp, edinet_reasons=None):
       news_list.extend(_fetch_rss_items(f"https://news.google.com/rss/search?q={q2}&hl=ja&gl=JP&ceid=JP:ja", 3, prefix="[EDINET連動深掘り] "))
 
   unique_news, seen_titles = [], set()
-  for item in news_list:
-    t = item.split(" [出典:")[0]
-    if t not in seen_titles:
-      seen_titles.add(t)
-      unique_news.append(item)
-  return "\n\n".join(unique_news[:9]) if unique_news else "直近の重要な関連ニュースは見つかりませんでした。"
+  for pub_ts, title_key, line in news_list:
+    if title_key not in seen_titles:
+      seen_titles.add(title_key)
+      unique_news.append((pub_ts, line))
+  selected = sorted(unique_news[:9], key=lambda x: x[0], reverse=True)
+  return "\n\n".join(line for _, line in selected) if selected else "直近の重要な関連ニュースは見つかりませんでした。"
 
 
 @st.cache_data(ttl=3600)
