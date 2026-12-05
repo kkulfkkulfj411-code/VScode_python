@@ -1,20 +1,16 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.3)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.4)
 # 目的：外出先スマホ横向き閲覧向けのマクロ6パネル・14指標専用ビューア（Streamlit Cloud並行デプロイ用）
 # 仕様：data_fetcher.py (Rev.9.12) の get_macro_data_and_history() を共有 /
 #       6パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.6) に完全準拠 /
 #       [Rev.1.1〜1.5] 選択中1パネル単独描画・左サイド2列マトリクス・PWA独立ウィンドウ最適化 /
-#       [Rev.2.0] 6パネル・14指標拡張（Panel4: S&P500＆SMA25＆SOX相対×US10Y / Panel5: WTI原油×金 /
-#                 Panel6: 日経＆TOPIX相対×USDJPY）＆ 左2列×6段マトリクス化 /
-#                 左2列目へ「解説」トグルボタン新設（選択中パネルの定量ステータス＋見方・注意点カード表示） /
+#       [Rev.2.0] 6パネル・14指標拡張＆左2列×6段マトリクス化＆「解説」トグルボタン新設 /
 #       [Rev.2.1] 最下段フッター(.panel-summary-footer)のStreamlit右下バッジ重なり回避 /
 #       [Rev.2.2] text.parse_math=False 適用によるPanel5凡例$文字化け修正 ＆ HTMLエスケープ$対策 /
-#       [Rev.2.3] data_fetcher.py Rev.9.12 完全同期：
-#                 ・_extract_panel_status_lines の split("|", 9) 修正により状態判定文の途中切断を解消＆構造化 /
-#                 ・フッターを詳細スクロール閲覧向けの項目別ブロック構成（総括段＋各指標3段カード）へ刷新 /
-#                 ・PANEL_GUIDE_MAP (Panel 1/4/6) へ 1D×5D方向混在・VIX9D新規/継続・20D基準＆60D乖離注記を反映 /
-#                 ・Panel 1タイトルの VIX9D/VIX を小数第4位・新規/継続切分け・基準日ズレ注記へ同期 /
-#                 ・Panel 4/6 の60D以外選択時の相対軌道凡例を「表示N本差」表記へ変更し20D=との誤認を防止
+#       [Rev.2.3] data_fetcher.py Rev.9.12 完全同期（split("|", 9)修正・フッター項目別ブロック化・
+#                 VIX9D/VIX小数第4位＆新規/継続同期・60D以外相対凡例「表示N本差」表記） /
+#       [Rev.2.4] 役割分離：解説カードから現在値表示を削除し、各指標の見方・判定基準・警戒サイン・
+#                 ダマシ回避をまとめた純粋なTips/Help専用カードへ刷新（現在値は下部詳細フッターへ集約）
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
@@ -49,45 +45,50 @@ PANEL_ID_MAP = {lbl: idx + 1 for idx, lbl in enumerate(PANEL_OPTIONS)}
 PERIOD_OPTIONS = ["20D", "60D", "120D", "1Y"]
 TAIL_DAYS_MAP = {"20D": 20, "60D": 60, "120D": 120, "1Y": 250}
 
-# 各パネルの役割・警戒パターン・注意点（data_fetcher.py Rev.9.12 / stock-swing-analyzer 基準と同期）
+# 各パネルの純粋Tips/Help定義（data_fetcher.py Rev.9.12 / stock-swing-analyzer 判定基準と同期）
 PANEL_GUIDE_MAP = {
     1: {
         "title": "Panel 1: 株式ボラティリティ・期間構造 (VIX / VIX3M / VIX9D)",
         "prefixes": ("VIX (", "VIX3M ("),
         "extra_prefix": "・VIX期間構造レシオ",
-        "role": "米国株の短期恐怖水準(VIX絶対水準20/30)と、目先(VIX/VIX9D)対3ヶ月先(VIX3M)の歪みから機関の急落ヘッジ逼迫度を測る。",
-        "watch": "VIX/VIX3Mの5段階判定（1.05以上=本格パニック、1.00超=軽度逆転、0.98〜1.00=臨界フラット）、超短期VIX9D/VIX > 1.00の「新規逆転発生」vs「継続」、およびVIXの252日80%・90%基準線突破や20/30超え。",
-        "caution": "逆転中は逆指値のダマシ狩りに警戒。必ず前日比×5D差の「方向混在」と「5D高値からの収縮幅」を併読する。単日反落でも5D基調が拡大中なら楽観禁物、逆に5D高値から明確に収縮開始している局面はパニック一服・底打ち兆候にもなる。",
+        "role": "米国株の短期恐怖水準と、期近(VIX/VIX9D)対3ヶ月先(VIX3M)の期間構造から機関投資家の急落ヘッジ逼迫度を測る。",
+        "thresholds": "VIX絶対水準は20超=高ボラ残存・30超=極高ボラ。VIX/VIX3M比は1.05以上=本格パニック、1.00超=軽度逆転、0.98〜1.00=臨界フラット、0.92未満=正常(コンタンゴ)。超短期VIX9D/VIX > 1.00は直近数日の急変警戒。",
+        "watch": "VIX/VIX3Mの1.00超逆転、超短期VIX9D/VIXの「新規逆転発生」、およびVIXの252日80%・90%基準線突破や+2σスパイク。",
+        "caution": "逆転中は逆指値のダマシ狩りが多発。必ず前日比×5D差の「方向混在」と「5D高値からの収縮幅」を併読する。単日反落でも5D基調が拡大中なら楽観禁物、逆に5D高値から明確に収縮開始していればパニック一服・底打ち兆候にもなる。",
     },
     2: {
         "title": "Panel 2: 株式オプション内部構造・テールリスク (VVIX / SKEW)",
         "prefixes": ("VVIX (", "SKEW ("),
         "extra_prefix": "",
         "role": "VIX自体の変動率(VVIX)で急騰の前兆を捉え、OTMプット需要(SKEW)で機関投資家のブラックスワン警戒度を見る。",
-        "watch": "SKEWの急上昇(252日80%〜90%基準突破)は暴落前のヘッジ積み増し予兆。VVIX急騰(基準線突破・+2σ超)はVIXスパイクの先行警報になりやすい。",
+        "thresholds": "252日80%・90%基準線（上限キャップ VVIX:130 / SKEW:162）および20日Zスコア(+1.5σ警戒 / +2σスパイク)で平時との乖離を判定。",
+        "watch": "SKEWの252日基準突破は暴落前のヘッジ積み増し予兆。VVIX急騰(基準線突破・+2σ超)はVIXスパイクの先行警報になりやすい。",
         "caution": "SKEWは平時の強気相場でも高止まり(偽陽性)しやすい。SKEW単独で見送り確定とせず、VIX/VIX3M悪化・VVIX急騰・S&P500/日経のSMA25割れと重なった際の警戒度引き上げフィルターとして使う。",
     },
     3: {
         "title": "Panel 3: 債券ボラティリティ・信用市場 (MOVE / HYG)",
         "prefixes": ("MOVE (", "HYG ("),
         "extra_prefix": "",
-        "role": "米国債市場の動揺度(MOVE)とハイイールド社債(HYG)から、金利ショックやクレジット収縮の波及リスクを測る。",
+        "role": "米国債市場の動揺度(MOVE)とハイイールド社債ETF(HYG)から、金利ショックやクレジット収縮の波及リスクを測る。",
+        "thresholds": "MOVEは252日80%・90%基準線(上限キャップ135)で金利ボラ異常を監視。HYGは20日Zスコア(-1σ下落基調 / -2σ急落スパイク)と60日位置で信用環境を評価。",
         "watch": "MOVE急騰(基準線突破)とHYG急落の同時発生は「金利発ショック・信用収縮」の危険信号。株価が高値圏でもHYGが先行下落していれば弱気ダイバージェンス。",
-        "caution": "HYGが堅調に推移している間は、株式の下げは一時的な調整にとどまりやすい。MOVEの252日基準線とHYGの20日Zスコア(-1σ/-2σ割れ)をセットで確認する。",
+        "caution": "HYGが堅調に推移している間は、株式の下げは一時的な調整にとどまりやすい。MOVE単体の振れだけでなくHYGの崩れ有無をセットで確認する。",
     },
     4: {
         "title": "Panel 4: 米国株親トレンド・半導体相対・長期金利 (S&P500 / SOX / US10Y)",
         "prefixes": ("S&P500 (", "SOX (", "US10Y ("),
         "extra_prefix": "・米国株インデックス相対強弱",
         "role": "米国市場全体(S&P500＆SMA25)の地合い、半導体主導か否か(SOX相対軌道)、バリュエーション圧力(米10年債利回り)を統合確認する。",
-        "watch": "S&P500のSMA25割れ＋US10Y急騰(悪い金利上昇)はグロース・日本ハイテク株の強い逆風。相対強弱ラベルは[20D基準]で判定されるため、60D基調との乖離注記や5D/1D急変と併せて半導体固有の調整か資金ローテーションかを判別する。",
-        "caution": "US10Y上昇でもS&P500・SOXが揃って堅調なら「良い金利上昇」の可能性がある。20Dの相対優位だけでリスクオン/オフを断定せず、60D基調（劣後圏からの戻しか優位圏での一服か）とS&P500本体のSMA25位置をセットで確認する。",
+        "thresholds": "相対強弱(SOX − S&P500)は[20D基準]で±2.0%超を優位判定し、60D差±5.0%超で中長期基調との乖離を注記。親指数はSMA25との上下位置・乖離率で地合いを測る。",
+        "watch": "S&P500のSMA25割れ＋US10Y急騰(悪い金利上昇)はグロース・日本ハイテク株の強い逆風。SOXの急激な劣後は半導体固有の調整または資金ローテーションの合図。",
+        "caution": "US10Y上昇でもS&P500・SOXが揃って堅調なら景気拡大を映す「良い金利上昇」の可能性がある。20D相対優位だけでリスクオン/オフを断定せず、60D基調(劣後圏からの戻しか優位圏での一服か)と1D/5D急変を併読する。",
     },
     5: {
         "title": "Panel 5: コモディティ・インフレ/有事リスク (WTI原油 / 金先物)",
         "prefixes": ("WTI原油先物", "金先物 Gold"),
         "extra_prefix": "",
         "role": "エネルギー起点のインフレ再燃・地政学ショック(WTI原油)と、有事逃避・実質金利低下の受け皿(金先物)を監視する。",
+        "thresholds": "20日Zスコア(±1σで上昇・下落基調 / ±2σで急騰・急落スパイク)および60日位置(レンジ内の高値・安値圏)で需給の偏りを測る。",
         "watch": "WTI原油の急騰(+2σ超など)はインフレ再燃→米金利上昇→株安の連鎖リスク。原油と金の同時急騰は中東等の地政学リスク警戒。",
         "caution": "原油の緩やかな上昇は景気堅調を反映する場合があり、金上昇も「実質金利低下(株に追い風)」と「有事逃避(株に逆風)」の2面性を持つ。VIX・US10Y・ニュースヘッドラインと併せて文脈を判断する。",
     },
@@ -96,8 +97,9 @@ PANEL_GUIDE_MAP = {
         "prefixes": ("Nikkei225 (", "TOPIX連動ETF", "USD/JPY ("),
         "extra_prefix": "・日本株インデックス相対強弱",
         "role": "日本株の主軸トレンド(日経平均＆SMA25)、東証全体の広がり(TOPIX相対軌道)、輸出採算・為替需給(ドル円)を一体把握する。",
-        "watch": "日経平均のSMA25割れ＋急激な円高(ドル円急落)は輸出・値がさ株の強い逆風。相対強弱は[20D基準]でTOPIX優位(内需・バリュー拡散)か日経優位(値がさハイテク偏重)かを判定し、60D乖離注記と5D変化で資金移動の持続性を見る。",
-        "caution": "20Dと60Dで優位側が逆向きの場合は一時的なリバウンドか主役交代途上かを見極める必要がある。為替介入警戒や日銀利上げ観測が強い局面ではドル円と日本株が素直に連動しない点、休日明けは為替のみ日付先行する点にも注意。",
+        "thresholds": "相対強弱(TOPIX − 日経平均)は[20D基準]で±1.0%超を優位判定し、60D差±3.0%超で中長期乖離を注記。TOPIX優位＝内需・バリュー拡散、日経優位＝値がさハイテク偏重。",
+        "watch": "日経平均のSMA25割れ＋急激な円高(ドル円急落)は輸出・値がさ株の強い逆風。日経のみ堅調でTOPIXが弱い局面は一部大型株依存の歪みに注意。",
+        "caution": "20Dと60Dで優位側が逆向きの場合は一時的なリバウンドか主役交代途上かを見極める。為替介入警戒や日銀利上げ観測が強い局面ではドル円と日本株が素直に連動しない点、休日明けは為替のみ日付先行する点にも注意。",
     },
 }
 
@@ -184,30 +186,21 @@ st.markdown(
         border: 1px solid #d1d5db;
         border-left: 4px solid #1f77b4;
         border-radius: 6px;
-        padding: 0.45rem 0.65rem;
-        font-size: 0.80rem;
-        line-height: 1.42;
+        padding: 0.50rem 0.68rem;
+        font-size: 0.81rem;
+        line-height: 1.46;
         color: #111827;
     }
     .guide-title {
         font-size: 0.90rem;
         font-weight: 700;
         color: #0f172a;
-        margin-bottom: 0.32rem;
+        margin-bottom: 0.36rem;
         border-bottom: 1px solid #e5e7eb;
-        padding-bottom: 0.20rem;
-    }
-    .guide-metrics {
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 5px;
-        padding: 0.34rem 0.48rem;
-        margin-bottom: 0.38rem;
-        font-size: 0.76rem;
-        line-height: 1.40;
+        padding-bottom: 0.22rem;
     }
     .guide-sec {
-        margin-bottom: 0.28rem;
+        margin-bottom: 0.34rem;
     }
     .guide-sec:last-child {
         margin-bottom: 0;
@@ -215,12 +208,13 @@ st.markdown(
     .guide-badge {
         display: inline-block;
         font-weight: 700;
-        padding: 0.03rem 0.36rem;
+        padding: 0.04rem 0.38rem;
         border-radius: 3px;
-        margin-right: 0.32rem;
+        margin-right: 0.34rem;
         font-size: 0.74rem;
     }
     .b-role { background: #e0f2fe; color: #075985; }
+    .b-th { background: #ede9fe; color: #5b21b6; }
     .b-watch { background: #fee2e2; color: #991b1b; }
     .b-caut { background: #fef3c7; color: #92400e; }
 
@@ -437,7 +431,6 @@ def _render_extra_box_html(extra_line: str) -> str:
     main_part = extra_line
     sub_lines = []
 
-    # パターン1: VIX期間構造の角括弧補足 [...] （＋日付ズレ注記 [※...]）を展開
     m_brk = re.search(r"\s+\[(.+)\]$", extra_line)
     if m_brk and ("VIX期間構造レシオ" in extra_line):
         main_part = extra_line[: m_brk.start()].strip()
@@ -447,10 +440,9 @@ def _render_extra_box_html(extra_line: str) -> str:
                 seg_clean = seg.strip()
                 if seg_clean:
                     sub_lines.append(seg_clean)
-    # パターン2: 日米インデックス相対強弱は「→」で数値部と判定部へ2段分割
     elif " → " in extra_line:
         left, right = extra_line.split(" → ", 1)
-        main_part = f"{left.strip()}"
+        main_part = left.strip()
         sub_lines.append(f"判定: {right.strip()}")
 
     sub_html = ""
@@ -885,16 +877,14 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             plt.close(fig)
 
 
-def _render_guide_card_html(panel_id: int, metric_items: list, extra_line: str) -> str:
-    """選択中パネルの定量ステータス＋解説ガイドHTMLを生成する。"""
+def _render_guide_card_html(panel_id: int) -> str:
+    """選択中パネルの純粋Tips/HelpカードHTMLを生成する（現在値は下部詳細フッターへ集約）。"""
     spec = PANEL_GUIDE_MAP[panel_id]
-    metrics_inner = _render_extra_box_html(extra_line) + _render_metric_blocks_html(metric_items)
-
     return (
         f'<div class="guide-card">'
         f'<div class="guide-title">📖 {_escape_html_safe(spec["title"])}</div>'
-        f'<div class="guide-metrics">{metrics_inner}</div>'
-        f'<div class="guide-sec"><span class="guide-badge b-role">役割</span>{_escape_html_safe(spec["role"])}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-role">役割・見方</span>{_escape_html_safe(spec["role"])}</div>'
+        f'<div class="guide-sec"><span class="guide-badge b-th">数値の目安</span>{_escape_html_safe(spec["thresholds"])}</div>'
         f'<div class="guide-sec"><span class="guide-badge b-watch">警戒サイン</span>{_escape_html_safe(spec["watch"])}</div>'
         f'<div class="guide-sec"><span class="guide-badge b-caut">注意点・ダマシ回避</span>{_escape_html_safe(spec["caution"])}</div>'
         f"</div>"
@@ -922,7 +912,7 @@ sel_period = st.session_state["sel_period"]
 show_guide = st.session_state["show_guide"]
 sel_panel_id = PANEL_ID_MAP[sel_panel]
 
-# 左1列目: 6パネル切替 / 左2列目: 4期間切替＋解説切替＋更新 / 右メイン: チャートまたは解説カード
+# 左1列目: 6パネル切替 / 左2列目: 4期間切替＋解説切替＋更新 / 右メイン: チャートまたはTips解説カード
 col_p, col_t, col_chart = st.columns([0.9, 0.8, 8.3], gap="small")
 
 with col_p:
@@ -949,7 +939,7 @@ with col_t:
     st.button(
         "解説",
         key="btn_guide",
-        help="選択中パネルの指標解説・定量ステータス切替",
+        help="選択中パネルの見方・Tips/Help切替",
         type="primary" if show_guide else "secondary",
         on_click=_toggle_guide,
         width="stretch",
@@ -970,7 +960,7 @@ with col_chart:
     metric_items, extra_line = _extract_panel_status_items(macro_text, sel_panel_id)
 
     if show_guide:
-        st.markdown(_render_guide_card_html(sel_panel_id, metric_items, extra_line), unsafe_allow_html=True)
+        st.markdown(_render_guide_card_html(sel_panel_id), unsafe_allow_html=True)
     else:
         png_bytes = _render_single_panel_png(macro_histories, sel_panel_id, TAIL_DAYS_MAP[sel_period])
         if png_bytes:
