@@ -1,19 +1,23 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - chart_maker.py (完全版 v2026.11 Rev.6.4 高密度スリム版)
+# AI株式分析データジェネレーター - chart_maker.py (完全版 v2026.11 Rev.6.5 高密度スリム版)
 # 実装済仕様：ピボット高安値ラベル全域描画（左右端の最高・最安値保護＋格納処理完備） /
 #   右Y軸Price表記除去 / 日足X軸左端の月ラベル重なり防止 /
-#   マクロ5段チャート共通開始日X軸同期・3行凡例パネル上部36%余白確保(凡例重なり完全防止) /
-#   改定案A（Panel2: VVIX×SKEW / Panel3: MOVE×HYG）カテゴリー統一配置 /
+#   マクロ6段チャート共通開始日X軸同期・3行凡例パネル上部36%余白確保(凡例重なり完全防止) /
+#   改定案B（Panel1: VIX系 / Panel2: VVIX×SKEW / Panel3: MOVE×HYG /
+#            Panel4: S&P500＆SMA25＆SOX相対×US10Y / Panel5: WTI原油×金 / Panel6: 日経＆TOPIX相対×USDJPY） /
 #   VIX・VVIX・MOVE・SKEW 252日80%・90%動的基準線（暖寒色・4種カスタム線種分離＋極薄帯） /
-#   Panel5 日経平均SMA25(全期間算出・左端欠損防止・乖離率表記)＋TOPIX正規化対応 / 例外時Figure解放保護 /
+#   S&P500/日経平均SMA25(全期間算出・左端欠損防止・乖離率表記)＋SOX/TOPIX正規化対応 / 例外時Figure解放保護 /
 #   個別3チャート(週足・日足・1時間足)＆マクロ統合チャートの日本語2段タイトル化・生成日時＆基準日自動印字 /
 #   [Rev.6.3] 改修①: add_indicatorsのdf['MACD']=df['MACD_Hist']誤代入廃止(Line/Signal/Hist明示参照へ統一) /
-#             改修④: Panel5のTOPIX対日経60日差をhistories["_jp_rel_meta"]の起点・単純騰落率差(sp60)へ完全同期 /
+#             改修④: Panel6のTOPIX対日経60日差をhistories["_jp_rel_meta"]の起点・単純騰落率差(sp60)へ完全同期 /
 #             改修⑧: 個別チャート2段タイトル下段へ BB20±2σ(灰/紫) 凡例を追記 /
 #   [Rev.6.4] マクロ基準日を株式・現物指数ベースへ統一(為替先行時は為替日を付記・X軸は全指標最大日維持) /
 #             Panel1 VIX/VIX3M比のsort_values明示＆ゼロ除算・inf除外ガード追加 /
 #             左右端ピボット高安値ラベルのha自動切替(現在値黒ボックス衝突防止) /
-#             マクロ凡例の瞬間高値・最高へ表示期間({tail_days}D)を明記
+#             マクロ凡例の瞬間高値・最高へ表示期間({tail_days}D)を明記 /
+#   [Rev.6.5] マクロ6段・14指標拡張(figsize=(13, 13.8)):
+#             Panel4へS&P500＆SMA25＆SOX相対軌道(histories["_us_rel_meta"]完全同期)×US10Yを統合 /
+#             Panel5へWTI原油(CL=F)×金先物(GC=F)を新設・旧Panel5(日経×為替)をPanel6へ移行
 # ==============================================================================
 from datetime import datetime, timedelta, timezone
 import os
@@ -307,7 +311,7 @@ def generate_safe_chart_image(df_full, filename, title, tail_count, timeframe_ty
 
 
 def generate_macro_chart_image(macro_df_dict, filename='temp_macro.png', tail_days=60):
-    """ボラティリティ指数とマクロ指標を同一時間軸（5段2軸オーバーレイ）で1枚の画像に統合描画する。"""
+    """ボラティリティ指数とマクロ14指標を同一時間軸（6段2軸オーバーレイ）で1枚の画像に統合描画する。"""
     if not macro_df_dict:
         return None
 
@@ -319,15 +323,16 @@ def generate_macro_chart_image(macro_df_dict, filename='temp_macro.png', tail_da
             except Exception:
                 pass
 
-        fig, axes = plt.subplots(5, 1, figsize=(13, 12), sharex=True)
-        fig.subplots_adjust(hspace=0.10)
+        fig, axes = plt.subplots(6, 1, figsize=(13, 13.8), sharex=True)
+        fig.subplots_adjust(hspace=0.11)
 
         thresholds_meta = macro_df_dict.get('_thresholds', {})
+        us_rel_meta = macro_df_dict.get('_us_rel_meta') or {}
         jp_rel_meta = macro_df_dict.get('_jp_rel_meta') or {}
         hard_caps_default = {'^VIX': 30.0, '^VVIX': 130.0, '^SKEW': 162.0, '^MOVE': 135.0}
 
         common_start_date, common_end_date = None, None
-        for ref_key in ['^VIX', 'HYG', '^SOX', '^N225']:
+        for ref_key in ['^VIX', '^GSPC', 'HYG', '^SOX', '^N225']:
             ref_df = macro_df_dict.get(ref_key)
             if isinstance(ref_df, pd.DataFrame) and not ref_df.empty and 'Close' in ref_df.columns:
                 ref_c = ref_df['Close'].dropna()
@@ -335,8 +340,8 @@ def generate_macro_chart_image(macro_df_dict, filename='temp_macro.png', tail_da
                     common_start_date, common_end_date = ref_c.tail(tail_days).index[0], ref_c.index[-1]
                     break
 
-        # [Rev.6.4] X軸右端は全指標最大日を維持しつつ、タイトル基準日は株式・現物指数ベースへ統一
-        equity_ref_keys = ['^N225', '1306.T', '^VIX', '^VIX3M', '^VVIX', '^SKEW', '^MOVE', 'HYG', '^SOX', '^TNX']
+        # [Rev.6.4/6.5] X軸右端は全指標最大日を維持しつつ、タイトル基準日は株式・現物指数ベースへ統一
+        equity_ref_keys = ['^N225', '1306.T', '^VIX', '^VIX3M', '^VVIX', '^SKEW', '^MOVE', 'HYG', '^GSPC', '^SOX', '^TNX']
         equity_last_dates = [
             macro_df_dict[k]['Close'].dropna().index[-1]
             for k in equity_ref_keys
@@ -431,7 +436,7 @@ def generate_macro_chart_image(macro_df_dict, filename='temp_macro.png', tail_da
         end_dt_str = base_end_date.strftime('%Y-%m-%d') if base_end_date is not None and hasattr(base_end_date, 'strftime') else 'N/A'
         ax1.set_title(
             f'グローバルマクロ＆ボラティリティ統合チャート [{now_jst_str}生成 / 基準:{end_dt_str}{fx_note}]\n'
-            f'[直近{tail_days}営業日・X軸完全同期 / 破線・薄帯は過去252日動的補正80%・90%基準]',
+            f'[6段14指標・直近{tail_days}営業日・X軸完全同期 / 破線・薄帯は過去252日動的補正80%・90%基準]',
             fontsize=10.5, fontweight='bold', pad=10, linespacing=1.35,
         )
 
@@ -476,25 +481,82 @@ def generate_macro_chart_image(macro_df_dict, filename='temp_macro.png', tail_da
             ax3_r.plot(hyg_c.index, hyg_c.values, color='#17becf', lw=1.5, label=f'HYG ハイイールド債ETF ({hyg_c.iloc[-1]:.2f})')
             _style_macro_axis(ax3_r, 'HYG (Credit)', '#0f7f8a', 'upper right', top_margin=0.22)
 
-        # Panel 4: SOX指数 (左軸) & 米10年債利回り (右軸)
+        # Panel 4: S&P500 & SMA25・SOX相対軌道 (左軸) + 米10年債利回り (右軸) 【米国株・金利】
         ax4 = axes[3]
+        gspc_c, _, _, _ = _prep_series('^GSPC')
         sox_c, _, _, _ = _prep_series('^SOX')
         tnx_c, tnx_h, _, _ = _prep_series('^TNX')
-        if not sox_c.empty:
-            ax4.plot(sox_c.index, sox_c.values, color='#1f77b4', lw=1.6, label=f'SOX 半導体指数 ({sox_c.iloc[-1]:.1f})')
-        _style_macro_axis(ax4, 'SOX Index', '#1f77b4', 'upper left', top_margin=0.22)
+        if not gspc_c.empty:
+            ax4.plot(gspc_c.index, gspc_c.values, color='#1f77b4', lw=1.6, label=f'S&P500 ({gspc_c.iloc[-1]:.1f})')
+            gspc_df_raw = macro_df_dict.get('^GSPC')
+            gspc_all_c = gspc_df_raw['Close'].dropna() if (isinstance(gspc_df_raw, pd.DataFrame) and 'Close' in gspc_df_raw.columns) else pd.Series(dtype=float)
+            if len(gspc_all_c) >= 25:
+                gspc_sma25 = gspc_all_c.rolling(25).mean().reindex(gspc_c.index).dropna()
+                if not gspc_sma25.empty:
+                    last_us_sma25 = float(gspc_sma25.iloc[-1])
+                    us_dev_pct = ((float(gspc_c.iloc[-1]) - last_us_sma25) / last_us_sma25) * 100.0
+                    ax4.plot(
+                        gspc_sma25.index, gspc_sma25.values, color='#6a3d9a', lw=1.15, ls='--', alpha=0.85,
+                        label=f'S&P500 SMA25 ({last_us_sma25:.1f} | 乖離:{us_dev_pct:+.1f}%)',
+                    )
+            sox_df_raw = macro_df_dict.get('^SOX')
+            sox_all_c = sox_df_raw['Close'].dropna() if (isinstance(sox_df_raw, pd.DataFrame) and 'Close' in sox_df_raw.columns) else pd.Series(dtype=float)
+            if not gspc_all_c.empty and not sox_all_c.empty:
+                common_us_all = gspc_all_c.index.intersection(sox_all_c.index).sort_values()
+                if len(common_us_all) >= 5:
+                    u_meta_start = us_rel_meta.get('start_date')
+                    u_meta_sp60 = us_rel_meta.get('sp60')
+                    if u_meta_start is not None:
+                        common_u_idx = common_us_all[common_us_all >= pd.Timestamp(u_meta_start)]
+                    else:
+                        u_days_span = min(tail_days - 1, len(common_us_all) - 1)
+                        common_u_idx = common_us_all[-(u_days_span + 1):]
+                    if len(common_u_idx) >= 2:
+                        base_gspc = float(gspc_all_c.loc[common_u_idx[0]])
+                        base_sox = float(sox_all_c.loc[common_u_idx[0]])
+                        if base_gspc > 0 and base_sox > 0:
+                            sox_norm = sox_all_c.loc[common_u_idx] * (base_gspc / base_sox)
+                            if u_meta_sp60 is not None and pd.notna(u_meta_sp60):
+                                sp60_us_disp = float(u_meta_sp60)
+                            else:
+                                sp60_us_disp = (
+                                    (float(sox_all_c.loc[common_u_idx[-1]]) / base_sox - 1.0)
+                                    - (float(gspc_all_c.loc[common_u_idx[-1]]) / base_gspc - 1.0)
+                                ) * 100.0
+                            ax4.plot(
+                                sox_norm.index, sox_norm.values, color='#ff7f0e', lw=1.2, ls='-.', alpha=0.88,
+                                label=f'SOX相対軌道 (対S&P500 60日差:{sp60_us_disp:+.2f}%)',
+                            )
+            _style_macro_axis(ax4, 'S&P 500', '#1f77b4', 'upper left', top_margin=0.36)
+        else:
+            if not sox_c.empty:
+                ax4.plot(sox_c.index, sox_c.values, color='#1f77b4', lw=1.6, label=f'SOX 半導体指数 ({sox_c.iloc[-1]:.1f})')
+            _style_macro_axis(ax4, 'SOX Index', '#1f77b4', 'upper left', top_margin=0.22)
 
         if not tnx_c.empty:
             ax4_r = ax4.twinx()
             ax4_r.plot(tnx_c.index, tnx_c.values, color='#e377c2', lw=1.5, label=f'米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高値: {tnx_h.max():.2f}%)')
-            _style_macro_axis(ax4_r, 'US 10Y (%)', '#c51b8a', 'upper right', top_margin=0.22)
+            _style_macro_axis(ax4_r, 'US 10Y (%)', '#c51b8a', 'upper right', top_margin=0.36 if not gspc_c.empty else 0.22)
 
-        # Panel 5: 日経平均株価 & SMA25・TOPIX相対軌道 (左軸) + ドル円 (右軸)
+        # Panel 5: WTI原油先物 (左軸) & 金先物 Gold (右軸) 【コモディティ：インフレ・地政学・有事逃避】
         ax5 = axes[4]
+        cl_c, cl_h, _, _ = _prep_series('CL=F')
+        gc_c, gc_h, _, _ = _prep_series('GC=F')
+        if not cl_c.empty:
+            ax5.plot(cl_c.index, cl_c.values, color='#8c564b', lw=1.6, label=f'WTI原油先物 (${cl_c.iloc[-1]:.2f} / {tail_days}D高値: ${cl_h.max():.2f})')
+        _style_macro_axis(ax5, 'WTI Oil ($)', '#8c564b', 'upper left', top_margin=0.22)
+
+        if not gc_c.empty:
+            ax5_r = ax5.twinx()
+            ax5_r.plot(gc_c.index, gc_c.values, color='#b8860b', lw=1.5, label=f'金先物 Gold (${gc_c.iloc[-1]:.1f} / {tail_days}D高値: ${gc_h.max():.1f})')
+            _style_macro_axis(ax5_r, 'Gold ($)', '#8b6508', 'upper right', top_margin=0.22)
+
+        # Panel 6: 日経平均株価 & SMA25・TOPIX相対軌道 (左軸) + ドル円 (右軸) 【日本株・為替】
+        ax6 = axes[5]
         n225_c, _, _, _ = _prep_series('^N225')
         usdjpy_c, usdjpy_h, _, _ = _prep_series('USDJPY=X')
         if not n225_c.empty:
-            ax5.plot(n225_c.index, n225_c.values, color='#222222', lw=1.6, label=f'日経平均株価 ({int(round(n225_c.iloc[-1]))}円)')
+            ax6.plot(n225_c.index, n225_c.values, color='#222222', lw=1.6, label=f'日経平均株価 ({int(round(n225_c.iloc[-1]))}円)')
             # 切り出し前の全期間データから25日移動平均線を算出し、左端24日分の欠損を防止
             n225_df_raw = macro_df_dict.get('^N225')
             n225_all_c = n225_df_raw['Close'].dropna() if (isinstance(n225_df_raw, pd.DataFrame) and 'Close' in n225_df_raw.columns) else pd.Series(dtype=float)
@@ -503,7 +565,7 @@ def generate_macro_chart_image(macro_df_dict, filename='temp_macro.png', tail_da
                 if not n225_sma25.empty:
                     last_sma25 = float(n225_sma25.iloc[-1])
                     dev_pct = ((float(n225_c.iloc[-1]) - last_sma25) / last_sma25) * 100.0
-                    ax5.plot(
+                    ax6.plot(
                         n225_sma25.index, n225_sma25.values, color='#6a3d9a', lw=1.15, ls='--', alpha=0.85,
                         label=f'日経SMA25 ({int(round(last_sma25))}円 | 乖離:{dev_pct:+.1f}%)',
                     )
@@ -534,20 +596,20 @@ def generate_macro_chart_image(macro_df_dict, filename='temp_macro.png', tail_da
                                     (float(topix_all_c.loc[common_t_idx[-1]]) / base_topix - 1.0)
                                     - (float(n225_all_c.loc[common_t_idx[-1]]) / base_n225 - 1.0)
                                 ) * 100.0
-                            ax5.plot(
+                            ax6.plot(
                                 topix_norm.index, topix_norm.values, color='#0072b2', lw=1.2, ls='-.', alpha=0.85,
                                 label=f'TOPIX相対軌道 (対日経60日差:{sp60_disp:+.2f}%)',
                             )
         # 3行凡例ボックスと期間前半の高値プロット線が重ならないようtop_margin=0.36を確保
-        _style_macro_axis(ax5, 'Nikkei 225', '#222222', 'upper left', top_margin=0.36)
+        _style_macro_axis(ax6, 'Nikkei 225', '#222222', 'upper left', top_margin=0.36)
 
         if not usdjpy_c.empty:
-            ax5_r = ax5.twinx()
-            ax5_r.plot(
+            ax6_r = ax6.twinx()
+            ax6_r.plot(
                 usdjpy_c.index, usdjpy_c.values, color='#2ca02c', lw=1.5,
                 label=f'ドル円 USD/JPY ({usdjpy_c.iloc[-1]:.2f}円 / {tail_days}D高値: {usdjpy_h.max():.2f}円)',
             )
-            _style_macro_axis(ax5_r, 'USD/JPY', '#2ca02c', 'upper right', top_margin=0.36)
+            _style_macro_axis(ax6_r, 'USD/JPY', '#2ca02c', 'upper right', top_margin=0.36)
 
         if common_start_date is not None and plot_end_date is not None:
             x_pad_left, x_pad_right = common_start_date - pd.Timedelta(days=1), plot_end_date + pd.Timedelta(days=1)
