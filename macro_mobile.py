@@ -1,5 +1,5 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.4)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.5)
 # 目的：外出先スマホ横向き閲覧向けのマクロ6パネル・14指標専用ビューア（Streamlit Cloud並行デプロイ用）
 # 仕様：data_fetcher.py (Rev.9.12) の get_macro_data_and_history() を共有 /
 #       6パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.6) に完全準拠 /
@@ -9,8 +9,9 @@
 #       [Rev.2.2] text.parse_math=False 適用によるPanel5凡例$文字化け修正 ＆ HTMLエスケープ$対策 /
 #       [Rev.2.3] data_fetcher.py Rev.9.12 完全同期（split("|", 9)修正・フッター項目別ブロック化・
 #                 VIX9D/VIX小数第4位＆新規/継続同期・60D以外相対凡例「表示N本差」表記） /
-#       [Rev.2.4] 役割分離：解説カードから現在値表示を削除し、各指標の見方・判定基準・警戒サイン・
-#                 ダマシ回避をまとめた純粋なTips/Help専用カードへ刷新（現在値は下部詳細フッターへ集約）
+#       [Rev.2.4] 役割分離：解説カードから現在値表示を削除し、純粋Tips/Help専用カードへ刷新 /
+#       [Rev.2.5] 解説・🔄ボタンのhelpツールチップを廃止し、🔄押下後のデータ再取得完了時のみ
+#                 st.toast()を右下バッジ(王冠マーク)真上へ一時表示するよう改修
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
@@ -106,6 +107,7 @@ PANEL_GUIDE_MAP = {
 st.session_state.setdefault("sel_panel", "VIX")
 st.session_state.setdefault("sel_period", "60D")
 st.session_state.setdefault("show_guide", False)
+st.session_state.setdefault("notify_refreshed", False)
 
 
 def _set_panel(p: str):
@@ -123,6 +125,7 @@ def _toggle_guide():
 
 def _refresh_cache():
     st.cache_data.clear()
+    st.session_state["notify_refreshed"] = True
 
 
 def _escape_html_safe(text: str) -> str:
@@ -145,6 +148,20 @@ st.markdown(
     }
     div[data-testid="stElementContainer"]:has(style) {
         display: none !important;
+    }
+    /* st.toast を右下バッジ(王冠マーク等)の真上へ収める位置調整 */
+    div[data-testid="stToastContainer"] {
+        top: auto !important;
+        bottom: 3.4rem !important;
+        right: 0.8rem !important;
+        left: auto !important;
+        z-index: 999999 !important;
+    }
+    div[data-testid="stToast"] {
+        max-width: 260px !important;
+        padding: 0.42rem 0.68rem !important;
+        font-size: 0.78rem !important;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16) !important;
     }
     .block-container {
         padding-top: 0.04rem !important;
@@ -939,7 +956,6 @@ with col_t:
     st.button(
         "解説",
         key="btn_guide",
-        help="選択中パネルの見方・Tips/Help切替",
         type="primary" if show_guide else "secondary",
         on_click=_toggle_guide,
         width="stretch",
@@ -947,7 +963,6 @@ with col_t:
     st.button(
         "🔄",
         key="btn_refresh",
-        help="キャッシュ更新",
         on_click=_refresh_cache,
         width="stretch",
     )
@@ -957,6 +972,17 @@ metric_items, extra_line = [], ""
 with col_chart:
     with st.spinner("マクロデータ取得・描画中..."):
         macro_text, macro_histories = get_macro_data_and_history()
+    if st.session_state.pop("notify_refreshed", False):
+        has_valid_data = any(
+            isinstance(v, pd.DataFrame) and not v.empty
+            for k, v in macro_histories.items()
+            if not str(k).startswith("_")
+        )
+        if has_valid_data:
+            st.toast(f"最新データへ更新しました ({datetime.now(JST).strftime('%H:%M:%S JST')})", icon="🔄")
+        else:
+            st.toast("データ更新に失敗しました", icon="⚠️")
+
     metric_items, extra_line = _extract_panel_status_items(macro_text, sel_panel_id)
 
     if show_guide:
