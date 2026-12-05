@@ -1,12 +1,13 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.1.3)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.1.4)
 # 目的：外出先スマホ横向き閲覧向けのマクロ5パネル専用ビューア（Streamlit Cloud並行デプロイ用）
 # 仕様：data_fetcher.py (Rev.9.10) の get_macro_data_and_history() を共有（既存3ファイル非変更） /
 #       5パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.4) に完全準拠 /
 #       [Rev.1.1] 選択中1パネルのみのオンデマンド描画・VIXフルテキストのチャート直下退避 /
 #       [Rev.1.2] 左サイド2列×5段マトリクス操作バー（1列目:パネル5種 / 2列目:期間4種+更新）へ移行 /
-#       [Rev.1.3] X軸下部見切れ解消微調整：X軸ラベル水平化(rotation=0)・figsize(9.6,3.30)最適化・
-#                 max-height安全マージン拡大(100dvh-24px)・上下余白圧縮
+#       [Rev.1.3] X軸ラベル水平化(rotation=0)・上下余白圧縮 /
+#       [Rev.1.4] PWA独立ウィンドウ(URLバーなし)専用最適化：figsize(8.8,4.15)縦比率拡大・
+#                 max-height(100dvh-10px)・左5段ボタン高さclamp自動伸縮・折れ線縦振幅拡大
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
@@ -55,7 +56,7 @@ def _refresh_cache():
     st.cache_data.clear()
 
 
-# 横向き時は「左2列×5段操作バー（計約124px）＋右チャート全高(100dvh - 24px)」へ固定するCSS
+# PWA横向き全画面向けに「左2列×5段ボタン（自動伸縮）＋右チャート(100dvh - 10px)」へ固定するCSS
 st.markdown(
     """
     <style>
@@ -73,34 +74,34 @@ st.markdown(
     }
     .block-container {
         padding-top: 0.08rem !important;
-        padding-bottom: 0.15rem !important;
+        padding-bottom: 0.12rem !important;
         padding-left: 0.22rem !important;
         padding-right: 0.22rem !important;
         max-width: 100% !important;
     }
     div[data-testid="stVerticalBlock"] {
-        gap: 0.14rem !important;
+        gap: 0.18rem !important;
     }
     div[data-testid="stButton"] button {
-        padding: 0.1rem 0.2rem !important;
-        min-height: 1.80rem !important;
-        height: 1.80rem !important;
-        font-size: 0.76rem !important;
+        padding: 0.12rem 0.2rem !important;
+        min-height: 1.95rem !important;
+        height: 2.15rem !important;
+        font-size: 0.80rem !important;
         font-weight: 700 !important;
         line-height: 1.05 !important;
         white-space: nowrap !important;
-        border-radius: 5px !important;
+        border-radius: 6px !important;
     }
     .chart-stage {
         width: 100%;
         display: flex;
         justify-content: center;
-        align-items: flex-start;
+        align-items: center;
         background: #ffffff;
     }
     .chart-stage img {
         max-width: 100%;
-        max-height: calc(100dvh - 24px);
+        max-height: calc(100dvh - 10px);
         width: auto;
         height: auto;
         object-fit: contain;
@@ -110,11 +111,11 @@ st.markdown(
         background: #f4f6f9;
         border-left: 3px solid #6a3d9a;
         border-radius: 3px;
-        padding: 0.22rem 0.45rem;
-        font-size: 0.74rem;
-        line-height: 1.3;
+        padding: 0.24rem 0.45rem;
+        font-size: 0.76rem;
+        line-height: 1.32;
         color: #1f2937;
-        margin-top: 0.2rem;
+        margin-top: 0.22rem;
         word-break: break-word;
     }
     .portrait-hint {
@@ -133,21 +134,25 @@ st.markdown(
         div[data-testid="stHorizontalBlock"] {
             flex-wrap: nowrap !important;
             align-items: flex-start !important;
-            gap: 0.22rem !important;
+            gap: 0.24rem !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(1) {
-            flex: 0 0 64px !important;
-            width: 64px !important;
-            min-width: 64px !important;
+            flex: 0 0 68px !important;
+            width: 68px !important;
+            min-width: 68px !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) {
-            flex: 0 0 56px !important;
-            width: 56px !important;
-            min-width: 56px !important;
+            flex: 0 0 58px !important;
+            width: 58px !important;
+            min-width: 58px !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(3) {
             flex: 1 1 auto !important;
             min-width: 0 !important;
+        }
+        div[data-testid="stButton"] button {
+            height: clamp(1.95rem, calc((100dvh - 44px) / 5), 3.3rem) !important;
+            min-height: 1.95rem !important;
         }
     }
     @media (orientation: portrait) {
@@ -265,7 +270,7 @@ def _compute_date_bounds(macro_df_dict: dict, tail_days: int) -> tuple:
 
 
 def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int) -> bytes | None:
-    """指定パネル（1〜5）を左操作バー併用時の横向き画面向けに単独描画し、PNGバイト列で返す。"""
+    """指定パネル（1〜5）をPWA横向き画面向けに単独描画し、PNGバイト列で返す。"""
     if not macro_df_dict:
         return None
 
@@ -303,7 +308,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             return f" | 基準:{warn_v:.1f}/{alert_v:.1f}"
         return f" | 80%:{warn_v:.1f}" if warn_v else ""
 
-    def _draw_th_bands(ax, warn_v, alert_v, c_w, c_a, ls_w="--", ls_a="--", lw_w=0.9, lw_a=1.0, al_w=0.75, al_a=0.82, span_c=None, span_al=0.06):
+    def _draw_th_bands(ax, warn_v, alert_v, c_w, c_a, ls_w="--", ls_a="--", lw_w=0.95, lw_a=1.05, al_w=0.75, al_a=0.82, span_c=None, span_al=0.06):
         if warn_v is not None:
             ax.axhline(warn_v, color=c_w, ls=ls_w, lw=lw_w, alpha=al_w)
         if alert_v is not None:
@@ -311,22 +316,22 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
         if warn_v is not None and alert_v is not None and alert_v > warn_v:
             ax.axhspan(warn_v, alert_v, color=span_c or c_w, alpha=span_al)
 
-    def _style_axis(ax, ylabel_txt, color_code, loc_str, is_bold=True, top_margin=0.28):
+    def _style_axis(ax, ylabel_txt, color_code, loc_str, is_bold=True, top_margin=0.24):
         y0, y1 = ax.get_ylim()
         if y1 > y0:
             ax.set_ylim(y0, y1 + (y1 - y0) * top_margin)
-        ax.set_ylabel(ylabel_txt, color=color_code, fontsize=8.6 if is_bold else 8.2, fontweight="bold" if is_bold else "normal", labelpad=2)
+        ax.set_ylabel(ylabel_txt, color=color_code, fontsize=9.0 if is_bold else 8.5, fontweight="bold" if is_bold else "normal", labelpad=3)
         if color_code != "black":
-            ax.tick_params(axis="y", labelcolor=color_code, labelsize=8.1 if is_bold else 7.8)
+            ax.tick_params(axis="y", labelcolor=color_code, labelsize=8.5 if is_bold else 8.2)
         else:
-            ax.tick_params(axis="y", labelsize=8.1)
+            ax.tick_params(axis="y", labelsize=8.5)
         handles, _ = ax.get_legend_handles_labels()
         if handles:
-            leg = ax.legend(loc=loc_str, fontsize=7.5, framealpha=0.88, labelspacing=0.20, borderpad=0.24, handlelength=1.5)
+            leg = ax.legend(loc=loc_str, fontsize=7.9, framealpha=0.88, labelspacing=0.22, borderpad=0.26, handlelength=1.6)
             if leg:
                 leg.set_zorder(20)
 
-    fig, ax = plt.subplots(figsize=(9.6, 3.30))
+    fig, ax = plt.subplots(figsize=(8.8, 4.15))
     try:
         end_dt_str = base_end_date.strftime("%Y-%m-%d") if base_end_date is not None and hasattr(base_end_date, "strftime") else "N/A"
         date_suffix = f"[{tail_days}D / 基準:{end_dt_str}{fx_note}]"
@@ -335,12 +340,12 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             vix_c, vix_h, vix_warn, vix_alert = _prep_series("^VIX")
             vix3m_c, _, _, _ = _prep_series("^VIX3M")
             if not vix_c.empty:
-                ax.plot(vix_c.index, vix_c.values, color="#d62728", lw=1.8, label=f"VIX (終値:{vix_c.iloc[-1]:.2f}{_fmt_th_label(vix_warn, vix_alert)})")
-                ax.plot(vix_h.index, vix_h.values, color="#d62728", lw=0.85, ls=":", alpha=0.6, label=f"VIX ({tail_days}D高:{vix_h.max():.2f})")
+                ax.plot(vix_c.index, vix_c.values, color="#d62728", lw=1.9, label=f"VIX (終値:{vix_c.iloc[-1]:.2f}{_fmt_th_label(vix_warn, vix_alert)})")
+                ax.plot(vix_h.index, vix_h.values, color="#d62728", lw=0.9, ls=":", alpha=0.6, label=f"VIX ({tail_days}D高:{vix_h.max():.2f})")
                 _draw_th_bands(ax, vix_warn, vix_alert, "#ff7f0e", "#d62728", span_c="#d62728", span_al=0.05)
             if not vix3m_c.empty:
-                ax.plot(vix3m_c.index, vix3m_c.values, color="#1f77b4", lw=1.35, ls="--", label=f"VIX3M ({vix3m_c.iloc[-1]:.2f})")
-            _style_axis(ax, "VIX / VIX3M", "black", "upper left", top_margin=0.38)
+                ax.plot(vix3m_c.index, vix3m_c.values, color="#1f77b4", lw=1.45, ls="--", label=f"VIX3M ({vix3m_c.iloc[-1]:.2f})")
+            _style_axis(ax, "VIX / VIX3M", "black", "upper left", top_margin=0.30)
 
             ratio_tag = ""
             if not vix_c.empty and not vix3m_c.empty:
@@ -350,71 +355,71 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                     ratio_s = (vix_c.loc[common_idx] / denom).replace([np.inf, -np.inf], np.nan).dropna()
                     if not ratio_s.empty:
                         ax_r = ax.twinx()
-                        ax_r.plot(ratio_s.index, ratio_s.values, color="purple", lw=1.25, alpha=0.8, label=f"VIX/VIX3M比 ({ratio_s.iloc[-1]:.4f})")
+                        ax_r.plot(ratio_s.index, ratio_s.values, color="purple", lw=1.3, alpha=0.8, label=f"VIX/VIX3M比 ({ratio_s.iloc[-1]:.4f})")
                         ax_r.axhline(1.0, color="purple", ls=":", lw=1.0, alpha=0.85)
-                        _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.38)
+                        _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.30)
                         ratio_tag = f" | 比:{ratio_s.iloc[-1]:.4f}"
             v9_tag = _build_vix9d_short_tag(macro_df_dict)
-            ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=8.8, fontweight="bold", pad=3)
+            ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.2, fontweight="bold", pad=4)
 
         elif panel_id == 2:
             vvix_c, vvix_h, vvix_warn, vvix_alert = _prep_series("^VVIX")
             skew_c, _, skew_warn, skew_alert = _prep_series("^SKEW")
             if not vvix_c.empty:
                 ax.plot(
-                    vvix_c.index, vvix_c.values, color="#ff7f0e", lw=1.8,
+                    vvix_c.index, vvix_c.values, color="#ff7f0e", lw=1.9,
                     label=f"VVIX (終値:{vvix_c.iloc[-1]:.1f} / {tail_days}D高:{vvix_h.max():.1f}{_fmt_th_label(vvix_warn, vvix_alert)})",
                 )
-                ax.plot(vvix_h.index, vvix_h.values, color="#ff7f0e", lw=0.75, ls=":", alpha=0.55)
-                _draw_th_bands(ax, vvix_warn, vvix_alert, "#ff7f0e", "#d62728", ls_w=(0, (6, 3)), ls_a=(0, (1.5, 1.5)), lw_w=0.95, lw_a=1.1, al_w=0.8, al_a=0.85)
-            _style_axis(ax, "VVIX", "#d95f02", "upper left", top_margin=0.28)
+                ax.plot(vvix_h.index, vvix_h.values, color="#ff7f0e", lw=0.8, ls=":", alpha=0.55)
+                _draw_th_bands(ax, vvix_warn, vvix_alert, "#ff7f0e", "#d62728", ls_w=(0, (6, 3)), ls_a=(0, (1.5, 1.5)), lw_w=1.0, lw_a=1.15, al_w=0.8, al_a=0.85)
+            _style_axis(ax, "VVIX", "#d95f02", "upper left", top_margin=0.22)
 
             if not skew_c.empty:
                 ax_r = ax.twinx()
                 ax_r.plot(
-                    skew_c.index, skew_c.values, color="#1f77b4", lw=1.7,
+                    skew_c.index, skew_c.values, color="#1f77b4", lw=1.8,
                     label=f"SKEW (終値:{skew_c.iloc[-1]:.1f}{_fmt_th_label(skew_warn, skew_alert)})",
                 )
-                _draw_th_bands(ax_r, skew_warn, skew_alert, "#1f77b4", "#08306b", ls_w=(0, (4, 2, 1, 2)), ls_a=(3, (3, 3)), lw_w=0.95, lw_a=1.1, al_w=0.8, al_a=0.85)
-                _style_axis(ax_r, "CBOE SKEW", "#08519c", "upper right", top_margin=0.28)
-            ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
+                _draw_th_bands(ax_r, skew_warn, skew_alert, "#1f77b4", "#08306b", ls_w=(0, (4, 2, 1, 2)), ls_a=(3, (3, 3)), lw_w=1.0, lw_a=1.15, al_w=0.8, al_a=0.85)
+                _style_axis(ax_r, "CBOE SKEW", "#08519c", "upper right", top_margin=0.22)
+            ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=9.2, fontweight="bold", pad=4)
 
         elif panel_id == 3:
             move_c, move_h, move_warn, move_alert = _prep_series("^MOVE")
             hyg_c, _, _, _ = _prep_series("HYG")
             if not move_c.empty:
                 ax.plot(
-                    move_c.index, move_c.values, color="#2ca02c", lw=1.7,
+                    move_c.index, move_c.values, color="#2ca02c", lw=1.8,
                     label=f"MOVE 米国債Vol (終値:{move_c.iloc[-1]:.1f} / {tail_days}D高:{move_h.max():.1f}{_fmt_th_label(move_warn, move_alert)})",
                 )
-                ax.plot(move_h.index, move_h.values, color="#2ca02c", lw=0.75, ls=":", alpha=0.55)
-                _draw_th_bands(ax, move_warn, move_alert, "#2ca02c", "#1b611b", ls_w="--", ls_a=":", lw_w=0.9, lw_a=1.05, al_w=0.72, al_a=0.85)
-            _style_axis(ax, "MOVE Index", "#2ca02c", "upper left", top_margin=0.28)
+                ax.plot(move_h.index, move_h.values, color="#2ca02c", lw=0.8, ls=":", alpha=0.55)
+                _draw_th_bands(ax, move_warn, move_alert, "#2ca02c", "#1b611b", ls_w="--", ls_a=":", lw_w=0.95, lw_a=1.1, al_w=0.72, al_a=0.85)
+            _style_axis(ax, "MOVE Index", "#2ca02c", "upper left", top_margin=0.22)
 
             if not hyg_c.empty:
                 ax_r = ax.twinx()
-                ax_r.plot(hyg_c.index, hyg_c.values, color="#17becf", lw=1.7, label=f"HYG ハイイールド債ETF ({hyg_c.iloc[-1]:.2f}$)")
-                _style_axis(ax_r, "HYG (Credit)", "#0f7f8a", "upper right", top_margin=0.28)
-            ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
+                ax_r.plot(hyg_c.index, hyg_c.values, color="#17becf", lw=1.8, label=f"HYG ハイイールド債ETF ({hyg_c.iloc[-1]:.2f}$)")
+                _style_axis(ax_r, "HYG (Credit)", "#0f7f8a", "upper right", top_margin=0.22)
+            ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=9.2, fontweight="bold", pad=4)
 
         elif panel_id == 4:
             sox_c, _, _, _ = _prep_series("^SOX")
             tnx_c, tnx_h, _, _ = _prep_series("^TNX")
             if not sox_c.empty:
-                ax.plot(sox_c.index, sox_c.values, color="#1f77b4", lw=1.8, label=f"SOX 半導体指数 ({sox_c.iloc[-1]:.1f})")
-            _style_axis(ax, "SOX Index", "#1f77b4", "upper left", top_margin=0.26)
+                ax.plot(sox_c.index, sox_c.values, color="#1f77b4", lw=1.9, label=f"SOX 半導体指数 ({sox_c.iloc[-1]:.1f})")
+            _style_axis(ax, "SOX Index", "#1f77b4", "upper left", top_margin=0.20)
 
             if not tnx_c.empty:
                 ax_r = ax.twinx()
-                ax_r.plot(tnx_c.index, tnx_c.values, color="#e377c2", lw=1.7, label=f"米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高:{tnx_h.max():.2f}%)")
-                _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.26)
-            ax.set_title(f"Panel 4: SOX × 米10年債利回り {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
+                ax_r.plot(tnx_c.index, tnx_c.values, color="#e377c2", lw=1.8, label=f"米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高:{tnx_h.max():.2f}%)")
+                _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.20)
+            ax.set_title(f"Panel 4: SOX × 米10年債利回り {date_suffix}", fontsize=9.2, fontweight="bold", pad=4)
 
         elif panel_id == 5:
             n225_c, _, _, _ = _prep_series("^N225")
             usdjpy_c, usdjpy_h, _, _ = _prep_series("USDJPY=X")
             if not n225_c.empty:
-                ax.plot(n225_c.index, n225_c.values, color="#222222", lw=1.8, label=f"日経平均 ({int(round(n225_c.iloc[-1]))}円)")
+                ax.plot(n225_c.index, n225_c.values, color="#222222", lw=1.9, label=f"日経平均 ({int(round(n225_c.iloc[-1]))}円)")
                 n225_df_raw = macro_df_dict.get("^N225")
                 n225_all_c = n225_df_raw["Close"].dropna() if (isinstance(n225_df_raw, pd.DataFrame) and "Close" in n225_df_raw.columns) else pd.Series(dtype=float)
                 if len(n225_all_c) >= 25:
@@ -423,7 +428,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                         last_sma25 = float(n225_sma25.iloc[-1])
                         dev_pct = ((float(n225_c.iloc[-1]) - last_sma25) / last_sma25) * 100.0
                         ax.plot(
-                            n225_sma25.index, n225_sma25.values, color="#6a3d9a", lw=1.25, ls="--", alpha=0.88,
+                            n225_sma25.index, n225_sma25.values, color="#6a3d9a", lw=1.3, ls="--", alpha=0.88,
                             label=f"日経SMA25 ({int(round(last_sma25))}円 | 乖離:{dev_pct:+.1f}%)",
                         )
 
@@ -455,19 +460,19 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                                         - (float(n225_all_c.loc[common_t_idx[-1]]) / base_n225 - 1.0)
                                     ) * 100.0
                                 ax.plot(
-                                    topix_norm.index, topix_norm.values, color="#0072b2", lw=1.35, ls="-.", alpha=0.88,
+                                    topix_norm.index, topix_norm.values, color="#0072b2", lw=1.4, ls="-.", alpha=0.88,
                                     label=f"TOPIX相対軌道 (対日経{lbl_span}:{sp_disp:+.2f}%)",
                                 )
-            _style_axis(ax, "Nikkei 225", "#222222", "upper left", top_margin=0.40)
+            _style_axis(ax, "Nikkei 225", "#222222", "upper left", top_margin=0.32)
 
             if not usdjpy_c.empty:
                 ax_r = ax.twinx()
                 ax_r.plot(
-                    usdjpy_c.index, usdjpy_c.values, color="#2ca02c", lw=1.7,
+                    usdjpy_c.index, usdjpy_c.values, color="#2ca02c", lw=1.8,
                     label=f"ドル円 ({usdjpy_c.iloc[-1]:.2f}円 / {tail_days}D高:{usdjpy_h.max():.2f}円)",
                 )
-                _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.40)
-            ax.set_title(f"Panel 5: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
+                _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.32)
+            ax.set_title(f"Panel 5: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.2, fontweight="bold", pad=4)
 
         if common_start_date is not None and plot_end_date is not None:
             pad_days = 1 if tail_days <= 60 else (2 if tail_days <= 120 else 4)
@@ -493,11 +498,11 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             ax.xaxis.set_major_formatter(mdates.DateFormatter("%y/%m"))
 
         ax.tick_params(axis="x", pad=2)
-        plt.setp(ax.get_xticklabels(), rotation=0, fontsize=7.8)
-        fig.tight_layout(pad=0.20)
+        plt.setp(ax.get_xticklabels(), rotation=0, fontsize=8.2)
+        fig.tight_layout(pad=0.22)
 
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=160, bbox_inches="tight", pad_inches=0.02)
+        fig.savefig(buf, format="png", dpi=170, bbox_inches="tight", pad_inches=0.02)
         return buf.getvalue()
     except Exception:
         return None
