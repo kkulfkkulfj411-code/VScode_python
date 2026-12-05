@@ -1,5 +1,5 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - data_fetcher.py (完全版 v2026.11 Rev.9.11 高密度スリム版)
+# AI株式分析データジェネレーター - data_fetcher.py (完全版 v2026.11 Rev.9.12 高密度スリム版)
 # 実装済仕様：東証年末年始の振替休日誤判定修正 / 日本株ファンダ5段階フォールバック /
 #            取得失敗・市場区分N/A時の非キャッシュ保護 / EDINET API稼働日フィルタ＆1日目Fail-Fast /
 #            EDINETキー種別自動判別(金融庁公式v2 ＆ 民間EDINET DB v1両対応・ROE自動補完) /
@@ -26,7 +26,10 @@
 #            [Rev.9.10] RSSニュース日時表記統一(_format_rss_pub_jst新設): get_macro_policy_news ＆ get_news の
 #                       公開日時をJST変換し文頭 [YYYY/MM/DD(曜) HH:MM] へ統一＆カテゴリ/採用枠内の新着順ソート化 /
 #            [Rev.9.11] マクロ14指標化(6パネル拡張対応): ^GSPC(S&P500)追加 ＆ 米国株インデックス相対強弱
-#                       (SOX - S&P500 騰落率差 5D/20D/60D)出力・60日起点同期用 histories["_us_rel_meta"] 格納
+#                       (SOX - S&P500 騰落率差 5D/20D/60D)出力・60日起点同期用 histories["_us_rel_meta"] 格納 /
+#            [Rev.9.12] マクロ判定ラベルのネガティブ/単日偏重改善:
+#                       VIX期間構造へ1D×5D方向混在ラベル＆5D高値併記を導入 / 超短期VIX9D/VIXの新規発生・継続を正確に切分け /
+#                       日米インデックス相対強弱へ[20D基準]明示と60D基調乖離注記を追加(リスクオン断定文言を中立化)
 # ==============================================================================
 import calendar
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -616,7 +619,7 @@ def get_macro_data_and_history():
 
   histories["_thresholds"] = dynamic_thresholds
 
-  # [Rev.9.9 パターンB] 生数値判定・5段階強度分離・モメンタム＆VIX絶対水準・超短期VIX9D/VIX補助併記
+  # [Rev.9.12] 生数値判定・5段階強度分離・1D×5D方向混在ラベル＆5D高値併記・VIX絶対水準・超短期VIX9D/VIX新規/継続切分け
   vix_df, vix3m_df = histories.get("^VIX", pd.DataFrame()), histories.get("^VIX3M", pd.DataFrame())
   vix9d_df = histories.get("_vix9d", pd.DataFrame())
   term_line = ""
@@ -653,14 +656,38 @@ def get_macro_data_and_history():
         if d5_diff is not None:
           mom_parts.append(f"5D差{d5_diff:+.4f}")
         if d1_diff is not None:
+          d5_up = d5_diff is not None and d5_diff >= 0.010
+          d5_dn = d5_diff is not None and d5_diff <= -0.010
           if d1_diff <= -0.015 or (d1_diff < 0 and max_5d_r >= 1.02 and raw_ratio <= max_5d_r - 0.02):
-            dir_label = f"解消方向・収縮中(5D高値{max_5d_r:.4f})"
-          elif d1_diff >= 0.015 or (d1_diff > 0 and d5_diff is not None and d5_diff >= 0.02):
-            dir_label = "拡大方向・悪化中"
+            dir_label = (
+                f"単日反落・5D基調は拡大(方向混在 | 5D高値{max_5d_r:.4f})"
+                if d5_up
+                else f"解消方向・収縮中(5D高値{max_5d_r:.4f})"
+            )
+          elif d1_diff >= 0.015:
+            dir_label = (
+                f"単日反発・5D基調は収縮(方向混在 | 5D高値{max_5d_r:.4f})"
+                if d5_dn
+                else f"拡大方向・悪化中(5D高値{max_5d_r:.4f})"
+            )
+          elif d1_diff > 0 and d5_diff is not None and d5_diff >= 0.02:
+            dir_label = f"拡大方向・悪化中(5D高値{max_5d_r:.4f})"
           elif d1_diff < -0.003:
-            dir_label = f"小幅低下(5D高値{max_5d_r:.4f})"
+            dir_label = (
+                f"小幅反落・5D基調は拡大(5D高値{max_5d_r:.4f})"
+                if d5_up
+                else f"小幅低下(5D高値{max_5d_r:.4f})"
+            )
           elif d1_diff > 0.003:
-            dir_label = "小幅上昇"
+            dir_label = (
+                f"小幅反発・5D基調は収縮(5D高値{max_5d_r:.4f})"
+                if d5_dn
+                else f"小幅上昇(5D高値{max_5d_r:.4f})"
+            )
+          elif d5_up:
+            dir_label = f"単日横ばい・5D基調は拡大(5D高値{max_5d_r:.4f})"
+          elif d5_dn:
+            dir_label = f"単日横ばい・5D基調は収縮(5D高値{max_5d_r:.4f})"
           else:
             dir_label = "横ばい"
           mom_str = f"{' / '.join(mom_parts)} → {dir_label}"
@@ -679,7 +706,18 @@ def get_macro_data_and_history():
             val_9d, val_30d = float(v9_c.loc[dt_9d]), float(vix_c.loc[dt_9d])
             if pd.notna(val_9d) and pd.notna(val_30d) and val_30d > 0:
               r_9d = val_9d / val_30d
-              st_9d = "🔴超短期逆転継続" if r_9d > 1.0 else ("🟡超短期フラット" if r_9d >= 0.96 else "🟢超短期正常")
+              prev_inv_9d = None
+              if len(common_9d) >= 2:
+                prev_dt_9d = common_9d[-2]
+                pv9, pv30 = float(v9_c.loc[prev_dt_9d]), float(vix_c.loc[prev_dt_9d])
+                if pd.notna(pv9) and pd.notna(pv30) and pv30 > 0:
+                  prev_inv_9d = (pv9 / pv30) > 1.0
+              if r_9d > 1.0:
+                st_9d = "🔴超短期逆転継続" if prev_inv_9d is True else ("🔴超短期逆転発生" if prev_inv_9d is False else "🔴超短期逆転")
+              elif r_9d >= 0.96:
+                st_9d = "🟡超短期フラット"
+              else:
+                st_9d = "🟢超短期正常"
               dt9_note = f"({dt_9d.strftime('%m/%d')}基準)" if dt_9d != latest_common_dt else ""
               vix9d_str = f" | 超短期VIX9D/VIX={r_9d:.4f}({val_9d:.2f}/{val_30d:.2f}・{st_9d}){dt9_note}"
 
@@ -696,7 +734,7 @@ def get_macro_data_and_history():
             f"[{mom_str} | {vix_abs_str}{vix9d_str}]{date_note}"
         )
 
-  # [Rev.9.11] 米国株インデックス相対強弱 (SOX - S&P500) ＆ 60日相対軌道起点同期メタ格納
+  # [Rev.9.12] 米国株インデックス相対強弱 (SOX - S&P500) ＆ 60日乖離注記・起点同期メタ格納
   gspc_df, sox_df = histories.get("^GSPC", pd.DataFrame()), histories.get("^SOX", pd.DataFrame())
   us_rel_line = ""
   histories["_us_rel_meta"] = {}
@@ -714,11 +752,14 @@ def get_macro_data_and_history():
       sp5_us, sp20_us, sp60_us = _us_rel_spread(5), _us_rel_spread(20), _us_rel_spread(days60_us)
       histories["_us_rel_meta"] = {"start_date": start_us_60, "end_date": end_us, "sp60": float(sp60_us)}
       if sp20_us >= 2.0:
-        us_rot = "🟣SOX優位(半導体・AIハイテク主導のリスクオン牽引)"
+        us_60_note = "・60Dは劣後圏からの戻し" if sp60_us <= -5.0 else ""
+        us_rot = f"🟣SOX優位[20D基準](半導体・AIハイテク相対強{us_60_note})"
       elif sp20_us <= -2.0:
-        us_rot = "🟠S&P500優位(半導体弱含み・広範大型株/ディフェンシブへ資金退避)"
+        us_60_note = "・60DはSOX優位圏での一服" if sp60_us >= 5.0 else ""
+        us_rot = f"🟠S&P500優位[20D基準](半導体弱含み・広範大型株相対強{us_60_note})"
       else:
-        us_rot = "⚪S&P500・SOX拮抗(半導体偏重なし)"
+        us_60_note = f"・60Dは{'SOX' if sp60_us > 0 else 'S&P500'}優位" if abs(sp60_us) >= 5.0 else ""
+        us_rot = f"⚪S&P500・SOX拮抗[20D基準](半導体偏重なし{us_60_note})"
       us_rel_line = f"\n・米国株インデックス相対強弱 (SOX - S&P500 騰落率差): 5D={sp5_us:+.2f}% / 20D={sp20_us:+.2f}% / 60D={sp60_us:+.2f}% → {us_rot}"
 
   n225_df, topix_df = histories.get("^N225", pd.DataFrame()), histories.get("1306.T", pd.DataFrame())
@@ -738,11 +779,14 @@ def get_macro_data_and_history():
       sp5, sp20, sp60 = _rel_spread(5), _rel_spread(20), _rel_spread(days60)
       histories["_jp_rel_meta"] = {"start_date": start_jp_60, "end_date": end_jp, "sp60": float(sp60)}
       if sp20 >= 1.0:
-        jp_rot = "🔵TOPIX優位(内需・バリュー・東証全体への広範な資金流入)"
+        jp_60_note = "・60Dは日経優位圏からの戻し" if sp60 <= -3.0 else ""
+        jp_rot = f"🔵TOPIX優位[20D基準](内需・バリュー・東証全体相対強{jp_60_note})"
       elif sp20 <= -1.0:
-        jp_rot = "🟣日経平均優位(半導体・値がさハイテク主導の指数牽引)"
+        jp_60_note = "・60DはTOPIX優位圏での一服" if sp60 >= 3.0 else ""
+        jp_rot = f"🟣日経平均優位[20D基準](値がさハイテク相対強{jp_60_note})"
       else:
-        jp_rot = "⚪日経・TOPIX拮抗(セクター偏重なし)"
+        jp_60_note = f"・60Dは{'TOPIX' if sp60 > 0 else '日経'}優位" if abs(sp60) >= 3.0 else ""
+        jp_rot = f"⚪日経・TOPIX拮抗[20D基準](セクター偏重なし{jp_60_note})"
       jp_rel_line = f"\n・日本株インデックス相対強弱 (TOPIX[1306.T] - Nikkei225 騰落率差): 5D={sp5:+.2f}% / 20D={sp20:+.2f}% / 60D={sp60:+.2f}% → {jp_rot}"
 
   macro_text = (
