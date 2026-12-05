@@ -1,5 +1,5 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.0)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.2.1)
 # 目的：外出先スマホ横向き閲覧向けのマクロ6パネル・14指標専用ビューア（Streamlit Cloud並行デプロイ用）
 # 仕様：data_fetcher.py (Rev.9.11) の get_macro_data_and_history() を共有 /
 #       6パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.5) に完全準拠 /
@@ -7,7 +7,9 @@
 #       [Rev.2.0] 6パネル・14指標拡張（Panel4: S&P500＆SMA25＆SOX相対×US10Y / Panel5: WTI原油×金 /
 #                 Panel6: 日経＆SMA25＆TOPIX相対×USDJPY）＆ 左2列×6段マトリクス化 /
 #                 左2列目へ「解説」トグルボタン新設（選択中パネルの定量ステータス＋見方・注意点カード表示） /
-#                 下部フッターを選択中パネル連動の定量サマリー表示へ拡張
+#                 下部フッターを選択中パネル連動の定量サマリー表示へ拡張 /
+#       [Rev.2.1] 最下段フッター(.panel-summary-footer)のStreamlit右下バッジ重なり回避：
+#                 横画面時は右1/5(最小170px)を空け縦スクロール許容、縦画面時は幅100%＋下余白退避
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
@@ -217,6 +219,9 @@ st.markdown(
     .b-watch { background: #fee2e2; color: #991b1b; }
     .b-caut { background: #fef3c7; color: #92400e; }
     .panel-summary-footer {
+        box-sizing: border-box;
+        width: 80%;
+        max-width: calc(100% - 170px);
         background: #f4f6f9;
         border-left: 3px solid #6a3d9a;
         border-radius: 3px;
@@ -225,6 +230,7 @@ st.markdown(
         line-height: 1.32;
         color: #1f2937;
         margin-top: 0.22rem;
+        margin-bottom: 0.35rem;
         word-break: break-word;
     }
     .portrait-hint {
@@ -281,6 +287,11 @@ st.markdown(
         .chart-stage img {
             max-height: none;
             width: 100%;
+        }
+        .panel-summary-footer {
+            width: 100%;
+            max-width: 100%;
+            margin-bottom: 3.6rem;
         }
     }
     </style>
@@ -783,7 +794,7 @@ with col_chart:
         else:
             st.warning(f"{sel_panel} のチャート描画データが不足しています。")
 
-# チャート直下フッター（選択中パネルの定量サマリー：通常時は下スクロールで即確認可能）
+# チャート直下フッター（選択中パネルの定量サマリー：横画面時は右1/5を空けて右下バッジを回避）
 now_jst_str = datetime.now(JST).strftime("%Y/%m/%d %H:%M JST")
 footer_items = ([extra_line] if extra_line else []) + metric_lines
 footer_body = " ｜ ".join(html.escape(x) for x in footer_items) if footer_items else "定量データ未取得"
