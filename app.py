@@ -1,5 +1,5 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.12 高密度スリム版)
+# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.13 高密度スリム版)
 # 実装済仕様：起動時EDINET API自動監視＆案内バナー / OHLC dropna＆分割未調整ヒゲ自動除去 /
 #   期間別高安値の到達日付記(浮動小数点安全化) / ザラ場暫定出来高＆前日確定足比併記 /
 #   日本株yfinance決算予定日併記・米国株PEG/アナリスト補完 / fast_info & Dividends最終補完 /
@@ -18,7 +18,8 @@
 #   [Rev.9.11] 相互作用バグ修正: Step 3.5確定OHLCV上書き成功日のStep 4A巻戻しスキップ＆Step 5確定高安値優先化 /
 #              dividendYield単位正規化ガード追加 / 米国株MACD表示の小数2桁化 /
 #   [Rev.9.12] スキルRev.16完全同期(VIX期間構造5段階・変化方向・超短期VIX9D/VIX＆自動逆指値買い条件細分化) /
-#              サイドバー外部調査リンクへTradingView時間足別直リンク(週/日/1h)を実装
+#              サイドバー外部調査リンクへTradingView時間足別直リンク(週/日/1h)を実装 /
+#   [Rev.9.13] サイドバーTradingView時間足別直リンクを日米出し分けへ変更(日本株:週/日、米国株:週/日/1h)
 # ==============================================================================
 from datetime import datetime, time as dt_time, timedelta, timezone
 import io, os, re, unicodedata, zipfile
@@ -755,15 +756,14 @@ with st.sidebar:
 
     generate_button = st.button("🚀 データ収集＆画像生成スタート", type="primary", width="stretch", disabled=not bool(stock_code))
 
-    # [Rev.9.12] TradingViewリンクを週足(1W)・日足(1D)・1時間足(60)の時間足別直リンクへ拡張
+    # [Rev.9.13] TradingView時間足別直リンクを日米出し分け（日本株:週/日、米国株:週/日/1h）
     if is_jp and stock_code:
         st.caption(
             f"🔗 **外部調査**: [Yahoo](https://finance.yahoo.co.jp/quote/{stock_code}.T) ｜"
             f" [株探(開示)](https://kabutan.jp/stock/news?code={stock_code}&b=k) ｜"
             f" [株探(財務)](https://kabutan.jp/stock/finance?code={stock_code}) ｜"
             f" TV([週](https://jp.tradingview.com/chart/?symbol=TSE%3A{stock_code}&interval=1W)/"
-            f"[日](https://jp.tradingview.com/chart/?symbol=TSE%3A{stock_code}&interval=1D)/"
-            f"[1h](https://jp.tradingview.com/chart/?symbol=TSE%3A{stock_code}&interval=60)) ｜"
+            f"[日](https://jp.tradingview.com/chart/?symbol=TSE%3A{stock_code}&interval=1D)) ｜"
             " [SBI証券](https://www.sbisec.co.jp/)"
         )
     elif not is_jp and stock_code:
