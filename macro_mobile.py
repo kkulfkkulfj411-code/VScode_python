@@ -1,12 +1,12 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.1.2)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.1.3)
 # 目的：外出先スマホ横向き閲覧向けのマクロ5パネル専用ビューア（Streamlit Cloud並行デプロイ用）
 # 仕様：data_fetcher.py (Rev.9.10) の get_macro_data_and_history() を共有（既存3ファイル非変更） /
 #       5パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.4) に完全準拠 /
 #       [Rev.1.1] 選択中1パネルのみのオンデマンド描画・VIXフルテキストのチャート直下退避 /
-#       [Rev.1.2] 左サイド2列×5段マトリクス操作バー（1列目:パネル5種 / 2列目:期間4種+更新）へ全面移行 /
-#                 チャート上端を画面最上部へ配置し 100dvh 1画面完全収容（縦スクロール不要化） /
-#                 on_clickコールバックによる1タップ即時切替・縦持ち時の横並び自動フォールバック対応
+#       [Rev.1.2] 左サイド2列×5段マトリクス操作バー（1列目:パネル5種 / 2列目:期間4種+更新）へ移行 /
+#       [Rev.1.3] X軸下部見切れ解消微調整：X軸ラベル水平化(rotation=0)・figsize(9.6,3.30)最適化・
+#                 max-height安全マージン拡大(100dvh-24px)・上下余白圧縮
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
@@ -55,7 +55,7 @@ def _refresh_cache():
     st.cache_data.clear()
 
 
-# 横向き時は「左2列×5段操作バー（計約124px）＋右チャート全高(100dvh)」へ固定するCSS
+# 横向き時は「左2列×5段操作バー（計約124px）＋右チャート全高(100dvh - 24px)」へ固定するCSS
 st.markdown(
     """
     <style>
@@ -72,19 +72,19 @@ st.markdown(
         display: none !important;
     }
     .block-container {
-        padding-top: 0.12rem !important;
-        padding-bottom: 0.2rem !important;
-        padding-left: 0.25rem !important;
-        padding-right: 0.25rem !important;
+        padding-top: 0.08rem !important;
+        padding-bottom: 0.15rem !important;
+        padding-left: 0.22rem !important;
+        padding-right: 0.22rem !important;
         max-width: 100% !important;
     }
     div[data-testid="stVerticalBlock"] {
-        gap: 0.16rem !important;
+        gap: 0.14rem !important;
     }
     div[data-testid="stButton"] button {
         padding: 0.1rem 0.2rem !important;
-        min-height: 1.85rem !important;
-        height: 1.85rem !important;
+        min-height: 1.80rem !important;
+        height: 1.80rem !important;
         font-size: 0.76rem !important;
         font-weight: 700 !important;
         line-height: 1.05 !important;
@@ -100,7 +100,7 @@ st.markdown(
     }
     .chart-stage img {
         max-width: 100%;
-        max-height: calc(100dvh - 10px);
+        max-height: calc(100dvh - 24px);
         width: auto;
         height: auto;
         object-fit: contain;
@@ -315,18 +315,18 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
         y0, y1 = ax.get_ylim()
         if y1 > y0:
             ax.set_ylim(y0, y1 + (y1 - y0) * top_margin)
-        ax.set_ylabel(ylabel_txt, color=color_code, fontsize=8.8 if is_bold else 8.3, fontweight="bold" if is_bold else "normal", labelpad=3)
+        ax.set_ylabel(ylabel_txt, color=color_code, fontsize=8.6 if is_bold else 8.2, fontweight="bold" if is_bold else "normal", labelpad=2)
         if color_code != "black":
-            ax.tick_params(axis="y", labelcolor=color_code, labelsize=8.3 if is_bold else 8.0)
+            ax.tick_params(axis="y", labelcolor=color_code, labelsize=8.1 if is_bold else 7.8)
         else:
-            ax.tick_params(axis="y", labelsize=8.3)
+            ax.tick_params(axis="y", labelsize=8.1)
         handles, _ = ax.get_legend_handles_labels()
         if handles:
-            leg = ax.legend(loc=loc_str, fontsize=7.6, framealpha=0.88, labelspacing=0.22, borderpad=0.26, handlelength=1.6)
+            leg = ax.legend(loc=loc_str, fontsize=7.5, framealpha=0.88, labelspacing=0.20, borderpad=0.24, handlelength=1.5)
             if leg:
                 leg.set_zorder(20)
 
-    fig, ax = plt.subplots(figsize=(9.4, 3.55))
+    fig, ax = plt.subplots(figsize=(9.6, 3.30))
     try:
         end_dt_str = base_end_date.strftime("%Y-%m-%d") if base_end_date is not None and hasattr(base_end_date, "strftime") else "N/A"
         date_suffix = f"[{tail_days}D / 基準:{end_dt_str}{fx_note}]"
@@ -355,7 +355,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                         _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.38)
                         ratio_tag = f" | 比:{ratio_s.iloc[-1]:.4f}"
             v9_tag = _build_vix9d_short_tag(macro_df_dict)
-            ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.0, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=8.8, fontweight="bold", pad=3)
 
         elif panel_id == 2:
             vvix_c, vvix_h, vvix_warn, vvix_alert = _prep_series("^VVIX")
@@ -377,7 +377,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                 )
                 _draw_th_bands(ax_r, skew_warn, skew_alert, "#1f77b4", "#08306b", ls_w=(0, (4, 2, 1, 2)), ls_a=(3, (3, 3)), lw_w=0.95, lw_a=1.1, al_w=0.8, al_a=0.85)
                 _style_axis(ax_r, "CBOE SKEW", "#08519c", "upper right", top_margin=0.28)
-            ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
 
         elif panel_id == 3:
             move_c, move_h, move_warn, move_alert = _prep_series("^MOVE")
@@ -395,7 +395,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                 ax_r = ax.twinx()
                 ax_r.plot(hyg_c.index, hyg_c.values, color="#17becf", lw=1.7, label=f"HYG ハイイールド債ETF ({hyg_c.iloc[-1]:.2f}$)")
                 _style_axis(ax_r, "HYG (Credit)", "#0f7f8a", "upper right", top_margin=0.28)
-            ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
 
         elif panel_id == 4:
             sox_c, _, _, _ = _prep_series("^SOX")
@@ -408,7 +408,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                 ax_r = ax.twinx()
                 ax_r.plot(tnx_c.index, tnx_c.values, color="#e377c2", lw=1.7, label=f"米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高:{tnx_h.max():.2f}%)")
                 _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.26)
-            ax.set_title(f"Panel 4: SOX × 米10年債利回り {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 4: SOX × 米10年債利回り {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
 
         elif panel_id == 5:
             n225_c, _, _, _ = _prep_series("^N225")
@@ -467,7 +467,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                     label=f"ドル円 ({usdjpy_c.iloc[-1]:.2f}円 / {tail_days}D高:{usdjpy_h.max():.2f}円)",
                 )
                 _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.40)
-            ax.set_title(f"Panel 5: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 5: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=8.8, fontweight="bold", pad=3)
 
         if common_start_date is not None and plot_end_date is not None:
             pad_days = 1 if tail_days <= 60 else (2 if tail_days <= 120 else 4)
@@ -483,20 +483,21 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             ax.xaxis.set_major_locator(mdates.DayLocator(interval=2))
             ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
         elif tail_days <= 60:
-            ax.xaxis.set_major_locator(mdates.DayLocator(interval=5))
+            ax.xaxis.set_major_locator(mdates.DayLocator(interval=6))
             ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
         elif tail_days <= 120:
-            ax.xaxis.set_major_locator(mdates.DayLocator(interval=10))
+            ax.xaxis.set_major_locator(mdates.DayLocator(interval=12))
             ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
         else:
             ax.xaxis.set_major_locator(mdates.MonthLocator(interval=1))
             ax.xaxis.set_major_formatter(mdates.DateFormatter("%y/%m"))
 
-        plt.setp(ax.get_xticklabels(), rotation=20, fontsize=8.2)
-        fig.tight_layout(pad=0.30)
+        ax.tick_params(axis="x", pad=2)
+        plt.setp(ax.get_xticklabels(), rotation=0, fontsize=7.8)
+        fig.tight_layout(pad=0.20)
 
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=160, bbox_inches="tight", pad_inches=0.04)
+        fig.savefig(buf, format="png", dpi=160, bbox_inches="tight", pad_inches=0.02)
         return buf.getvalue()
     except Exception:
         return None
