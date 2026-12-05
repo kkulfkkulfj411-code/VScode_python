@@ -1,10 +1,10 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - data_fetcher.py (完全版 v2026.11 Rev.9.10 高密度スリム版)
+# AI株式分析データジェネレーター - data_fetcher.py (完全版 v2026.11 Rev.9.11 高密度スリム版)
 # 実装済仕様：東証年末年始の振替休日誤判定修正 / 日本株ファンダ5段階フォールバック /
 #            取得失敗・市場区分N/A時の非キャッシュ保護 / EDINET API稼働日フィルタ＆1日目Fail-Fast /
 #            EDINETキー種別自動判別(金融庁公式v2 ＆ 民間EDINET DB v1両対応・ROE自動補完) /
 #            起動時API自動監視＆ワンクリック接続診断(check_edinet_api_status) /
-#            マクロ13指標化 ＋ CBOE公式CDN CSVフォールバック(VIX3M等の取得失敗完全防止) /
+#            マクロ14指標化 ＋ CBOE公式CDN CSVフォールバック(VIX3M等の取得失敗完全防止) /
 #            世界情勢・日米金融政策・日本の国策RSS 4カテゴリ独立取得＆出典明記・ゴシップ＆ETF/適時開示ノイズ除外 /
 #            上場市場抽出 ＆ JPX公式TOPIXウエイトCSV自動追尾によるパッシブ需給区分5段階定量判定 /
 #            [Rev.9.5] EDINET DB APIのコールドスタートReadTimeout対策(リトライ＆timeout=(5,15)) /
@@ -24,7 +24,9 @@
 #                      前日比・5D差・5D高値からの方向性判定＆VIX絶対水準注記を同一行併記 /
 #                      ^VIX9D裏側取得(CBOE CSV補完付・_vix9d隔離格納)による超短期VIX9D/VIX補助併記 /
 #            [Rev.9.10] RSSニュース日時表記統一(_format_rss_pub_jst新設): get_macro_policy_news ＆ get_news の
-#                       公開日時をJST変換し文頭 [YYYY/MM/DD(曜) HH:MM] へ統一＆カテゴリ/採用枠内の新着順ソート化
+#                       公開日時をJST変換し文頭 [YYYY/MM/DD(曜) HH:MM] へ統一＆カテゴリ/採用枠内の新着順ソート化 /
+#            [Rev.9.11] マクロ14指標化(6パネル拡張対応): ^GSPC(S&P500)追加 ＆ 米国株インデックス相対強弱
+#                       (SOX - S&P500 騰落率差 5D/20D/60D)出力・60日起点同期用 histories["_us_rel_meta"] 格納
 # ==============================================================================
 import calendar
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -379,6 +381,7 @@ def get_macro_data_and_history():
       ("^SKEW", "SKEW (ブラックスワン指数)", 1, ""),
       ("^MOVE", "MOVE (米国債ボラティリティ)", 1, ""),
       ("HYG", "HYG (ハイイールド債ETF)", 2, "$"),
+      ("^GSPC", "S&P500 (米国大型株指数)", 1, ""),
       ("^SOX", "SOX (半導体株指数)", 1, ""),
       ("^TNX", "US10Y (米10年債利回り)", 2, "%"),
       ("CL=F", "WTI原油先物 (エネルギー/地政学)", 2, "$"),
@@ -693,6 +696,31 @@ def get_macro_data_and_history():
             f"[{mom_str} | {vix_abs_str}{vix9d_str}]{date_note}"
         )
 
+  # [Rev.9.11] 米国株インデックス相対強弱 (SOX - S&P500) ＆ 60日相対軌道起点同期メタ格納
+  gspc_df, sox_df = histories.get("^GSPC", pd.DataFrame()), histories.get("^SOX", pd.DataFrame())
+  us_rel_line = ""
+  histories["_us_rel_meta"] = {}
+  if not gspc_df.empty and not sox_df.empty:
+    g_c, s_c = gspc_df["Close"].dropna(), sox_df["Close"].dropna()
+    common_us = g_c.index.intersection(s_c.index).sort_values()
+    if len(common_us) >= 21:
+      g_c, s_c = g_c.loc[common_us], s_c.loc[common_us]
+      def _us_rel_spread(days):
+        if len(common_us) > days and g_c.iloc[-(days + 1)] > 0 and s_c.iloc[-(days + 1)] > 0:
+          return ((s_c.iloc[-1] / s_c.iloc[-(days + 1)] - 1.0) - (g_c.iloc[-1] / g_c.iloc[-(days + 1)] - 1.0)) * 100.0
+        return 0.0
+      days60_us = min(59, len(common_us) - 1)
+      start_us_60, end_us = common_us[-(days60_us + 1)], common_us[-1]
+      sp5_us, sp20_us, sp60_us = _us_rel_spread(5), _us_rel_spread(20), _us_rel_spread(days60_us)
+      histories["_us_rel_meta"] = {"start_date": start_us_60, "end_date": end_us, "sp60": float(sp60_us)}
+      if sp20_us >= 2.0:
+        us_rot = "🟣SOX優位(半導体・AIハイテク主導のリスクオン牽引)"
+      elif sp20_us <= -2.0:
+        us_rot = "🟠S&P500優位(半導体弱含み・広範大型株/ディフェンシブへ資金退避)"
+      else:
+        us_rot = "⚪S&P500・SOX拮抗(半導体偏重なし)"
+      us_rel_line = f"\n・米国株インデックス相対強弱 (SOX - S&P500 騰落率差): 5D={sp5_us:+.2f}% / 20D={sp20_us:+.2f}% / 60D={sp60_us:+.2f}% → {us_rot}"
+
   n225_df, topix_df = histories.get("^N225", pd.DataFrame()), histories.get("1306.T", pd.DataFrame())
   jp_rel_line = ""
   histories["_jp_rel_meta"] = {}
@@ -702,7 +730,7 @@ def get_macro_data_and_history():
     if len(common_jp) >= 21:
       n_c, t_c = n_c.loc[common_jp], t_c.loc[common_jp]
       def _rel_spread(days):
-        if len(common_jp) > days:
+        if len(common_jp) > days and n_c.iloc[-(days + 1)] > 0 and t_c.iloc[-(days + 1)] > 0:
           return ((t_c.iloc[-1] / t_c.iloc[-(days + 1)] - 1.0) - (n_c.iloc[-1] / n_c.iloc[-(days + 1)] - 1.0)) * 100.0
         return 0.0
       days60 = min(59, len(common_jp) - 1)
@@ -718,8 +746,8 @@ def get_macro_data_and_history():
       jp_rel_line = f"\n・日本株インデックス相対強弱 (TOPIX[1306.T] - Nikkei225 騰落率差): 5D={sp5:+.2f}% / 20D={sp20:+.2f}% / 60D={sp60:+.2f}% → {jp_rot}"
 
   macro_text = (
-      f"・CNN Fear & Greed Index: {fg_str}{term_line}{jp_rel_line}\n\n"
-      "[グローバルマクロ＆ボラティリティ時系列マトリクス（13指標・瞬間高安値・Zスコア・252日動的基準補正付）]\n"
+      f"・CNN Fear & Greed Index: {fg_str}{term_line}{us_rel_line}{jp_rel_line}\n\n"
+      "[グローバルマクロ＆ボラティリティ時系列マトリクス（14指標・瞬間高安値・Zスコア・252日動的基準補正付）]\n"
       + "\n".join(rows)
   )
   return macro_text, histories
