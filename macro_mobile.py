@@ -1,11 +1,12 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.1.1)
+# AI株式分析データジェネレーター - macro_mobile.py (v2026.11 Rev.1.2)
 # 目的：外出先スマホ横向き閲覧向けのマクロ5パネル専用ビューア（Streamlit Cloud並行デプロイ用）
 # 仕様：data_fetcher.py (Rev.9.10) の get_macro_data_and_history() を共有（既存3ファイル非変更） /
 #       5パネル構成・配色・2軸配置・252日動的基準線・基準日統一は chart_maker.py (Rev.6.4) に完全準拠 /
-#       [Rev.1.1] 上部UI全面再設計：stHeader非表示・1行統合操作バー(5パネル切替＋4期間切替＋更新) /
-#                 選択中1パネルのみのオンデマンド描画(高速化) / 超ワイド比率＆100dvh自動フィット描画 /
-#                 VIX期間構造フルテキストはチャート直下へ退避(Panel1タイトル短縮値は維持)
+#       [Rev.1.1] 選択中1パネルのみのオンデマンド描画・VIXフルテキストのチャート直下退避 /
+#       [Rev.1.2] 左サイド2列×5段マトリクス操作バー（1列目:パネル5種 / 2列目:期間4種+更新）へ全面移行 /
+#                 チャート上端を画面最上部へ配置し 100dvh 1画面完全収容（縦スクロール不要化） /
+#                 on_clickコールバックによる1タップ即時切替・縦持ち時の横並び自動フォールバック対応
 # ==============================================================================
 import base64
 from datetime import datetime, timedelta, timezone
@@ -33,7 +34,28 @@ if not os.path.exists(SYS_FONT_PATH):
 
 HARD_CAPS_DEFAULT = {"^VIX": 30.0, "^VVIX": 130.0, "^SKEW": 162.0, "^MOVE": 135.0}
 
-# Streamlit固定ヘッダ・余白を極小化し、スマホ横向き1画面に「操作バー1行＋チャート全体」を収めるCSS
+PANEL_OPTIONS = ["VIX", "SKEW", "MOVE", "SOX", "日経"]
+PANEL_ID_MAP = {lbl: idx + 1 for idx, lbl in enumerate(PANEL_OPTIONS)}
+PERIOD_OPTIONS = ["20D", "60D", "120D", "1Y"]
+TAIL_DAYS_MAP = {"20D": 20, "60D": 60, "120D": 120, "1Y": 250}
+
+st.session_state.setdefault("sel_panel", "VIX")
+st.session_state.setdefault("sel_period", "60D")
+
+
+def _set_panel(p: str):
+    st.session_state["sel_panel"] = p
+
+
+def _set_period(per: str):
+    st.session_state["sel_period"] = per
+
+
+def _refresh_cache():
+    st.cache_data.clear()
+
+
+# 横向き時は「左2列×5段操作バー（計約124px）＋右チャート全高(100dvh)」へ固定するCSS
 st.markdown(
     """
     <style>
@@ -46,55 +68,39 @@ st.markdown(
         display: none !important;
         height: 0 !important;
     }
+    div[data-testid="stElementContainer"]:has(style) {
+        display: none !important;
+    }
     .block-container {
-        padding-top: 0.18rem !important;
-        padding-bottom: 0.25rem !important;
-        padding-left: 0.35rem !important;
-        padding-right: 0.35rem !important;
+        padding-top: 0.12rem !important;
+        padding-bottom: 0.2rem !important;
+        padding-left: 0.25rem !important;
+        padding-right: 0.25rem !important;
         max-width: 100% !important;
     }
-    div[data-testid="stVerticalBlock"] > div {
-        gap: 0.18rem !important;
+    div[data-testid="stVerticalBlock"] {
+        gap: 0.16rem !important;
     }
-    /* 横向きスマホでパネル切替・期間切替・更新を1行に固定 */
-    @media (orientation: landscape) {
-        div[data-testid="stHorizontalBlock"] {
-            flex-wrap: nowrap !important;
-            align-items: center !important;
-            gap: 0.25rem !important;
-        }
-        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
-            min-width: 0 !important;
-        }
-    }
-    /* segmented_control / button の高さを極小化 */
-    div[data-testid="stButtonGroup"] button,
     div[data-testid="stButton"] button {
-        padding: 0.12rem 0.42rem !important;
-        min-height: 1.75rem !important;
-        height: 1.75rem !important;
-        font-size: 0.78rem !important;
-        line-height: 1.1 !important;
+        padding: 0.1rem 0.2rem !important;
+        min-height: 1.85rem !important;
+        height: 1.85rem !important;
+        font-size: 0.76rem !important;
+        font-weight: 700 !important;
+        line-height: 1.05 !important;
         white-space: nowrap !important;
-    }
-    div[data-testid="stRadio"] > div {
-        gap: 0.35rem !important;
-        flex-wrap: nowrap !important;
-    }
-    div[data-testid="stRadio"] label {
-        font-size: 0.78rem !important;
-        margin-bottom: 0 !important;
+        border-radius: 5px !important;
     }
     .chart-stage {
         width: 100%;
         display: flex;
         justify-content: center;
-        align-items: center;
+        align-items: flex-start;
         background: #ffffff;
     }
     .chart-stage img {
         max-width: 100%;
-        max-height: calc(100dvh - 52px);
+        max-height: calc(100dvh - 10px);
         width: auto;
         height: auto;
         object-fit: contain;
@@ -104,7 +110,7 @@ st.markdown(
         background: #f4f6f9;
         border-left: 3px solid #6a3d9a;
         border-radius: 3px;
-        padding: 0.24rem 0.45rem;
+        padding: 0.22rem 0.45rem;
         font-size: 0.74rem;
         line-height: 1.3;
         color: #1f2937;
@@ -116,13 +122,52 @@ st.markdown(
         background: #fff8e1;
         border: 1px solid #f5c26b;
         border-radius: 3px;
-        padding: 0.18rem 0.4rem;
+        padding: 0.16rem 0.4rem;
         font-size: 0.72rem;
         color: #7c4a03;
     }
+    @media (orientation: landscape) {
+        div[data-testid="stElementContainer"]:has(.portrait-hint) {
+            display: none !important;
+        }
+        div[data-testid="stHorizontalBlock"] {
+            flex-wrap: nowrap !important;
+            align-items: flex-start !important;
+            gap: 0.22rem !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(1) {
+            flex: 0 0 64px !important;
+            width: 64px !important;
+            min-width: 64px !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) {
+            flex: 0 0 56px !important;
+            width: 56px !important;
+            min-width: 56px !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(3) {
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+        }
+    }
     @media (orientation: portrait) {
         .portrait-hint { display: block; }
-        .chart-stage img { max-height: none; width: 100%; }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(1) div[data-testid="stVerticalBlock"],
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) div[data-testid="stVerticalBlock"] {
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            gap: 0.2rem !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(1) div[data-testid="stElementContainer"],
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) div[data-testid="stElementContainer"] {
+            flex: 1 1 0 !important;
+            width: auto !important;
+            min-width: 0 !important;
+        }
+        .chart-stage img {
+            max-height: none;
+            width: 100%;
+        }
     }
     </style>
     """,
@@ -220,7 +265,7 @@ def _compute_date_bounds(macro_df_dict: dict, tail_days: int) -> tuple:
 
 
 def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int) -> bytes | None:
-    """指定パネル（1〜5）をスマホ横向き向けに超ワイド単独描画し、PNGバイト列で返す。"""
+    """指定パネル（1〜5）を左操作バー併用時の横向き画面向けに単独描画し、PNGバイト列で返す。"""
     if not macro_df_dict:
         return None
 
@@ -270,18 +315,18 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
         y0, y1 = ax.get_ylim()
         if y1 > y0:
             ax.set_ylim(y0, y1 + (y1 - y0) * top_margin)
-        ax.set_ylabel(ylabel_txt, color=color_code, fontsize=9.0 if is_bold else 8.5, fontweight="bold" if is_bold else "normal", labelpad=3)
+        ax.set_ylabel(ylabel_txt, color=color_code, fontsize=8.8 if is_bold else 8.3, fontweight="bold" if is_bold else "normal", labelpad=3)
         if color_code != "black":
-            ax.tick_params(axis="y", labelcolor=color_code, labelsize=8.5 if is_bold else 8.2)
+            ax.tick_params(axis="y", labelcolor=color_code, labelsize=8.3 if is_bold else 8.0)
         else:
-            ax.tick_params(axis="y", labelsize=8.5)
+            ax.tick_params(axis="y", labelsize=8.3)
         handles, _ = ax.get_legend_handles_labels()
         if handles:
-            leg = ax.legend(loc=loc_str, fontsize=7.8, framealpha=0.88, labelspacing=0.22, borderpad=0.26, handlelength=1.6)
+            leg = ax.legend(loc=loc_str, fontsize=7.6, framealpha=0.88, labelspacing=0.22, borderpad=0.26, handlelength=1.6)
             if leg:
                 leg.set_zorder(20)
 
-    fig, ax = plt.subplots(figsize=(11.2, 3.3))
+    fig, ax = plt.subplots(figsize=(9.4, 3.55))
     try:
         end_dt_str = base_end_date.strftime("%Y-%m-%d") if base_end_date is not None and hasattr(base_end_date, "strftime") else "N/A"
         date_suffix = f"[{tail_days}D / 基準:{end_dt_str}{fx_note}]"
@@ -295,7 +340,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                 _draw_th_bands(ax, vix_warn, vix_alert, "#ff7f0e", "#d62728", span_c="#d62728", span_al=0.05)
             if not vix3m_c.empty:
                 ax.plot(vix3m_c.index, vix3m_c.values, color="#1f77b4", lw=1.35, ls="--", label=f"VIX3M ({vix3m_c.iloc[-1]:.2f})")
-            _style_axis(ax, "VIX / VIX3M", "black", "upper left", top_margin=0.40)
+            _style_axis(ax, "VIX / VIX3M", "black", "upper left", top_margin=0.38)
 
             ratio_tag = ""
             if not vix_c.empty and not vix3m_c.empty:
@@ -307,10 +352,10 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                         ax_r = ax.twinx()
                         ax_r.plot(ratio_s.index, ratio_s.values, color="purple", lw=1.25, alpha=0.8, label=f"VIX/VIX3M比 ({ratio_s.iloc[-1]:.4f})")
                         ax_r.axhline(1.0, color="purple", ls=":", lw=1.0, alpha=0.85)
-                        _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.40)
+                        _style_axis(ax_r, "Term Ratio", "purple", "upper right", is_bold=False, top_margin=0.38)
                         ratio_tag = f" | 比:{ratio_s.iloc[-1]:.4f}"
             v9_tag = _build_vix9d_short_tag(macro_df_dict)
-            ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.8, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 1: VIX × VIX3M {date_suffix}{ratio_tag}{v9_tag}", fontsize=9.0, fontweight="bold", pad=4)
 
         elif panel_id == 2:
             vvix_c, vvix_h, vvix_warn, vvix_alert = _prep_series("^VVIX")
@@ -332,7 +377,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                 )
                 _draw_th_bands(ax_r, skew_warn, skew_alert, "#1f77b4", "#08306b", ls_w=(0, (4, 2, 1, 2)), ls_a=(3, (3, 3)), lw_w=0.95, lw_a=1.1, al_w=0.8, al_a=0.85)
                 _style_axis(ax_r, "CBOE SKEW", "#08519c", "upper right", top_margin=0.28)
-            ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=9.8, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 2: VVIX × SKEW (株式オプション内部構造) {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
 
         elif panel_id == 3:
             move_c, move_h, move_warn, move_alert = _prep_series("^MOVE")
@@ -350,7 +395,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                 ax_r = ax.twinx()
                 ax_r.plot(hyg_c.index, hyg_c.values, color="#17becf", lw=1.7, label=f"HYG ハイイールド債ETF ({hyg_c.iloc[-1]:.2f}$)")
                 _style_axis(ax_r, "HYG (Credit)", "#0f7f8a", "upper right", top_margin=0.28)
-            ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=9.8, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 3: MOVE × HYG (債券・クレジット市場) {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
 
         elif panel_id == 4:
             sox_c, _, _, _ = _prep_series("^SOX")
@@ -363,7 +408,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                 ax_r = ax.twinx()
                 ax_r.plot(tnx_c.index, tnx_c.values, color="#e377c2", lw=1.7, label=f"米10年債利回り ({tnx_c.iloc[-1]:.2f}% / {tail_days}D高:{tnx_h.max():.2f}%)")
                 _style_axis(ax_r, "US 10Y (%)", "#c51b8a", "upper right", top_margin=0.26)
-            ax.set_title(f"Panel 4: SOX × 米10年債利回り {date_suffix}", fontsize=9.8, fontweight="bold", pad=4)
+            ax.set_title(f"Panel 4: SOX × 米10年債利回り {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
 
         elif panel_id == 5:
             n225_c, _, _, _ = _prep_series("^N225")
@@ -413,7 +458,7 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                                     topix_norm.index, topix_norm.values, color="#0072b2", lw=1.35, ls="-.", alpha=0.88,
                                     label=f"TOPIX相対軌道 (対日経{lbl_span}:{sp_disp:+.2f}%)",
                                 )
-            _style_axis(ax, "Nikkei 225", "#222222", "upper left", top_margin=0.42)
+            _style_axis(ax, "Nikkei 225", "#222222", "upper left", top_margin=0.40)
 
             if not usdjpy_c.empty:
                 ax_r = ax.twinx()
@@ -421,8 +466,8 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
                     usdjpy_c.index, usdjpy_c.values, color="#2ca02c", lw=1.7,
                     label=f"ドル円 ({usdjpy_c.iloc[-1]:.2f}円 / {tail_days}D高:{usdjpy_h.max():.2f}円)",
                 )
-                _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.42)
-            ax.set_title(f"Panel 5: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.8, fontweight="bold", pad=4)
+                _style_axis(ax_r, "USD/JPY", "#2ca02c", "upper right", top_margin=0.40)
+            ax.set_title(f"Panel 5: 日経平均＆TOPIX相対軌道 × ドル円 {date_suffix}", fontsize=9.0, fontweight="bold", pad=4)
 
         if common_start_date is not None and plot_end_date is not None:
             pad_days = 1 if tail_days <= 60 else (2 if tail_days <= 120 else 4)
@@ -447,8 +492,8 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
             ax.xaxis.set_major_locator(mdates.MonthLocator(interval=1))
             ax.xaxis.set_major_formatter(mdates.DateFormatter("%y/%m"))
 
-        plt.setp(ax.get_xticklabels(), rotation=20, fontsize=8.4)
-        fig.tight_layout(pad=0.35)
+        plt.setp(ax.get_xticklabels(), rotation=20, fontsize=8.2)
+        fig.tight_layout(pad=0.30)
 
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=160, bbox_inches="tight", pad_inches=0.04)
@@ -459,54 +504,59 @@ def _render_single_panel_png(macro_df_dict: dict, panel_id: int, tail_days: int)
         plt.close(fig)
 
 
-# --- 最上部1行統合操作バー（パネル切替 ＋ 期間切替 ＋ 更新） ---
-panel_options = ["1:VIX", "2:SKEW", "3:MOVE", "4:SOX", "5:日経"]
-panel_id_map = {lbl: idx + 1 for idx, lbl in enumerate(panel_options)}
-period_options = ["20D", "60D", "120D", "1Y"]
-tail_days_map = {"20D": 20, "60D": 60, "120D": 120, "1Y": 250}
-
-c_panel, c_period, c_btn = st.columns([3.5, 2.2, 0.55])
-with c_panel:
-    if hasattr(st, "segmented_control"):
-        sel_panel = st.segmented_control(
-            "パネル", options=panel_options, default="1:VIX",
-            selection_mode="single", label_visibility="collapsed",
-        ) or "1:VIX"
-    else:
-        sel_panel = st.radio("パネル", options=panel_options, index=0, horizontal=True, label_visibility="collapsed")
-
-with c_period:
-    if hasattr(st, "segmented_control"):
-        sel_period = st.segmented_control(
-            "期間", options=period_options, default="60D",
-            selection_mode="single", label_visibility="collapsed",
-        ) or "60D"
-    else:
-        sel_period = st.radio("期間", options=period_options, index=1, horizontal=True, label_visibility="collapsed")
-
-with c_btn:
-    if st.button("🔄", help="キャッシュ更新", width="stretch"):
-        st.cache_data.clear()
-        st.rerun()
-
 st.markdown(
-    '<div class="portrait-hint">📱 横向き＋通常Chrome(?embed=true)で全体が見やすくなります。</div>',
+    '<div class="portrait-hint">📱 横向きにすると左操作バー＋チャート全体が1画面に収まります。</div>',
     unsafe_allow_html=True,
 )
 
-with st.spinner("マクロデータ取得・描画中..."):
-    macro_text, macro_histories = get_macro_data_and_history()
+sel_panel = st.session_state["sel_panel"]
+sel_period = st.session_state["sel_period"]
 
-# 選択中パネルのみオンデマンド描画し、100dvh収容コンテナへ表示
-png_bytes = _render_single_panel_png(macro_histories, panel_id_map[sel_panel], tail_days_map[sel_period])
-if png_bytes:
-    b64_img = base64.b64encode(png_bytes).decode("ascii")
-    st.markdown(
-        f'<div class="chart-stage"><img src="data:image/png;base64,{b64_img}" alt="{sel_panel}" /></div>',
-        unsafe_allow_html=True,
+# 左1列目: 5パネル切替 / 左2列目: 4期間切替＋更新 / 右メイン: 選択中パネル全高表示
+col_p, col_t, col_chart = st.columns([0.9, 0.8, 8.3], gap="small")
+
+with col_p:
+    for p_lbl in PANEL_OPTIONS:
+        st.button(
+            p_lbl,
+            key=f"btn_p_{p_lbl}",
+            type="primary" if sel_panel == p_lbl else "secondary",
+            on_click=_set_panel,
+            args=(p_lbl,),
+            width="stretch",
+        )
+
+with col_t:
+    for per_lbl in PERIOD_OPTIONS:
+        st.button(
+            per_lbl,
+            key=f"btn_t_{per_lbl}",
+            type="primary" if sel_period == per_lbl else "secondary",
+            on_click=_set_period,
+            args=(per_lbl,),
+            width="stretch",
+        )
+    st.button(
+        "🔄",
+        key="btn_refresh",
+        help="キャッシュ更新",
+        on_click=_refresh_cache,
+        width="stretch",
     )
-else:
-    st.warning(f"{sel_panel} のチャート描画データが不足しています。")
+
+macro_text, macro_histories = "", {}
+with col_chart:
+    with st.spinner("マクロデータ取得・描画中..."):
+        macro_text, macro_histories = get_macro_data_and_history()
+    png_bytes = _render_single_panel_png(macro_histories, PANEL_ID_MAP[sel_panel], TAIL_DAYS_MAP[sel_period])
+    if png_bytes:
+        b64_img = base64.b64encode(png_bytes).decode("ascii")
+        st.markdown(
+            f'<div class="chart-stage"><img src="data:image/png;base64,{b64_img}" alt="{sel_panel}" /></div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.warning(f"{sel_panel} のチャート描画データが不足しています。")
 
 # VIX期間構造フルテキストはチャート直下へ退避（必要な時のみ下スクロールで確認）
 vix_summary_line = _extract_vix_summary_line(macro_text)
