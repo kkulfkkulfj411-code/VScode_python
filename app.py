@@ -1,5 +1,5 @@
 # ==============================================================================
-# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.16 高密度スリム版)
+# AI株式分析データジェネレーター - app.py (完全版 v2026.11 Rev.9.17 高密度スリム版)
 # 実装済仕様：起動時EDINET API自動監視＆案内バナー / OHLC dropna＆分割未調整ヒゲ自動除去 /
 #   期間別高安値の到達日付記(浮動小数点安全化) / ザラ場暫定出来高＆前日確定足比併記 /
 #   日本株yfinance決算予定日併記・米国株PEG/アナリスト補完 / fast_info & Dividends最終補完 /
@@ -19,11 +19,13 @@
 #   [Rev.9.13] サイドバーTradingView時間足別直リンクを日米出し分けへ変更(日本株:週/日、米国株:週/日/1h) /
 #   [Rev.9.14] マクロ14指標・6段チャート完全同期 / 米国株対指数RSへ対S&P500差(20D)を追加 /
 #   [Rev.9.15] 判定ロジックのスキル一元化(stock-swing-analyzer Rev.18同期):
-#              chat_prompt内の重複判定ルールを削除し、4段階判定・ハード3項目(青天井境界条件付)・
-#              ソフト6項目(4個以上重複で強制アラート待機)をスキル側へ完全委譲してスリム化 /
+#              chat_prompt内の重複判定ルールを削除し、スキル側へ完全委譲してスリム化 /
 #   [Rev.9.16] チャート数値誤認・日付ズレ根絶改修:
 #              日足BB20(±2σ/中央/現在値差/バンド幅/%B)、週足・1時間足SMA(25/75/200・傾き)＆BB20、
-#              および1時間足表示範囲(直近130本)の主要ピボット高安値・確定日付をテキスト出力へ追加
+#              および1時間足表示範囲(直近130本)の主要ピボット高安値・確定日付をテキスト出力へ追加 /
+#   [Rev.9.17] スキルRev.20(根拠先出し・結論最後)完全同期＆1時間足出来高内訳テキスト化:
+#              chat_promptの出力厳守②③を「6. 📑【F】最終投資判断」「7. 📝 登録銘柄用メモ」へ同期 /
+#              最新営業日の1時間足出来高内訳(陽線/陰線比率・最大出来高バー・最終足)を自動算出・出力
 # ==============================================================================
 from datetime import datetime, time as dt_time, timedelta, timezone
 import io, os, re, unicodedata, zipfile
@@ -746,6 +748,55 @@ def _build_hourly_pivots_block(df_h: pd.DataFrame, is_jp: bool, tail_bars: int =
     )
 
 
+def _build_latest_hourly_volume_breakdown(df_h: pd.DataFrame, target_date, is_jp: bool, is_intraday: bool = False) -> str:
+    """[Rev.9.17] 最新営業日の1時間足出来高内訳（陽線/陰線比率・最大出来高バー・最終足）を1行テキスト化する。"""
+    if df_h is None or df_h.empty or target_date is None:
+        return ""
+    day_df = df_h[df_h.index.date == target_date].copy()
+    if day_df.empty:
+        return ""
+
+    vols = pd.to_numeric(day_df["Volume"], errors="coerce").fillna(0.0)
+    total_vol = float(vols.sum())
+    if total_vol <= 0.0:
+        return ""
+
+    def _bar_dir(row) -> str:
+        o_v, c_v = float(row["Open"]), float(row["Close"])
+        if np.isclose(c_v, o_v, rtol=1e-7, atol=1e-6):
+            return "同値"
+        return "陽線" if c_v > o_v else "陰線"
+
+    bull_vol = float(vols[day_df["Close"] > day_df["Open"]].sum())
+    bear_vol = float(vols[day_df["Close"] < day_df["Open"]].sum())
+    flat_vol = max(0.0, total_vol - bull_vol - bear_vol)
+
+    bull_pct = int(round((bull_vol / total_vol) * 100.0))
+    bear_pct = int(round((bear_vol / total_vol) * 100.0))
+    flat_pct = int(round((flat_vol / total_vol) * 100.0))
+    ratio_str = f"陽線{bull_pct}% / 陰線{bear_pct}%" + (f" / 同値{flat_pct}%" if flat_pct > 0 else "")
+
+    max_ts = vols.idxmax()
+    max_row = day_df.loc[max_ts]
+    max_share = int(round((float(vols.loc[max_ts]) / total_vol) * 100.0))
+    max_time = max_ts.strftime("%H:%M") if hasattr(max_ts, "strftime") else str(max_ts)
+    max_str = f"最大出来高バー={_bar_dir(max_row)}({max_time}・当日比{max_share}%)"
+
+    last_ts = day_df.index[-1]
+    last_row = day_df.loc[last_ts]
+    last_share = int(round((float(vols.loc[last_ts]) / total_vol) * 100.0))
+    last_time = last_ts.strftime("%H:%M") if hasattr(last_ts, "strftime") else str(last_ts)
+    last_lbl = "最新足" if is_intraday else "最終足"
+    last_str = (
+        f"{last_lbl}({last_time})={_bar_dir(last_row)}"
+        f"({format_price(last_row['Open'], is_jp)}→{format_price(last_row['Close'], is_jp)}・当日比{last_share}%)"
+    )
+
+    dt_lbl = target_date.strftime("%m/%d") if hasattr(target_date, "strftime") else str(target_date)
+    tag = "（ザラ場暫定）" if is_intraday else ""
+    return f"最新日({dt_lbl})1時間足出来高内訳{tag}: {ratio_str} | {max_str} | {last_str}"
+
+
 def build_us_extra_fundamentals(stock, info, close_price_num):
     def fmt_pct(key):
         val = info.get(key)
@@ -1084,17 +1135,23 @@ if generate_button and stock_code:
         rel_perf_line = _build_relative_performance_line(df_d, macro_histories, is_jp)
         sma_summary_text, recent_10d_table_text = build_technical_summary_text(df_d, is_jp, is_intraday=is_intraday)
 
-        # [Rev.9.16] 日足BB20・週足/1時間足SMA＆BB20・1時間足主要ピボット確定日付を生成
+        # [Rev.9.16〜9.17] 日足BB20・週足/1時間足SMA＆BB20・1時間足主要ピボット確定日付・最新日1時間足出来高内訳を生成
         daily_bb_line = _build_daily_bb_line(df_d, is_jp)
         weekly_tf_text = _build_compact_tf_summary(df_w, is_jp, include_osc=False)
         hourly_tf_text = _build_compact_tf_summary(df_h, is_jp, include_osc=True)
         hourly_pivots_text = _build_hourly_pivots_block(df_h, is_jp, tail_bars=130)
-        hourly_section = (
-            f"[1時間足 最新テクニカル・主要ピボット（チャート直近130本・確定日付）]\n"
-            f"{hourly_tf_text}\n"
-            f"{hourly_pivots_text}\n\n"
-            if hourly_pivots_text else f"[1時間足 最新テクニカル]\n{hourly_tf_text}\n\n"
+        hourly_vol_line = _build_latest_hourly_volume_breakdown(df_h, df_d.index[-1].date(), is_jp, is_intraday=is_intraday)
+
+        hourly_lines = [hourly_tf_text]
+        if hourly_pivots_text:
+            hourly_lines.append(hourly_pivots_text)
+        if hourly_vol_line:
+            hourly_lines.append(hourly_vol_line)
+        hourly_header = (
+            "[1時間足 最新テクニカル・主要ピボット（チャート直近130本・確定日付）]"
+            if hourly_pivots_text else "[1時間足 最新テクニカル]"
         )
+        hourly_section = f"{hourly_header}\n" + "\n".join(hourly_lines) + "\n\n"
 
         try:
             raw_info = stock.info
@@ -1252,7 +1309,7 @@ if st.session_state.generated_data:
     st.subheader("📱 ① Geminiチャット送信用の命令文（スキル自動発動＆タイトル・分析日反映用）")
     st.markdown("通常のGeminiチャット入力欄にコピー＆ペーストしてください（登録済みスキル `stock-swing-analyzer` が自動発動します）。")
 
-    # [Rev.9.15] 判定ロジック本体はスキル(stock-swing-analyzer Rev.18+)へ一元化し、銘柄固有検索と動的出力指定のみを記述
+    # [Rev.9.17] 判定ロジック本体はスキル(stock-swing-analyzer Rev.20)へ一元化し、根拠先出し・結論最後の出力番号へ同期
     if data.get("is_jp", True):
         search_focus = (
             f"・重点検索①（企業・需給・重要記事1〜2件深掘り）：「{data['name']}（{data['stock_code']}）」の最新決算・進捗度、"
@@ -1278,11 +1335,11 @@ if st.session_state.generated_data:
     chat_prompt = (
         f"【株式スイング分析リクエスト：{data['name']}（{data['stock_code']}）｜分析基準日時：{analysis_basis_str}】\n"
         "@Google 添付したデータとチャート画像4枚（週足・日足・1時間足・マクロボラティリティ統合チャート）をもとに、"
-        "登録済みスキル `stock-swing-analyzer` の最新仕様（Step 0〜7、4段階判定、ハード3項目・青天井境界条件、ソフト6項目［警戒4個以上で強制アラート待機］、抵抗線5軸判定、参考資金500万円基準、OCO延長/撤退2段管理）に完全準拠して分析をお願いします。\n"
+        "登録済みスキル `stock-swing-analyzer` の最新仕様（根拠先出し 1〜5. 専門アナリスト詳細根拠 → 結論最後 6. 最終判断・7. メモ、Step 0〜7、4段階判定、ハード3項目・青天井境界条件、ソフト6項目［警戒4個以上で強制アラート待機］、抵抗線5軸判定、参考資金500万円基準、OCO延長/撤退2段管理）に完全準拠して分析をお願いします。\n"
         f"{search_focus}\n"
         f"・出力厳守①（見出し末尾に分析日）：回答の1行目には必ず `# 📊 【銘柄分析】{data['name']}（{data['stock_code']}）[{gen_date_slash}分析]` を出力してください。\n"
-        f"・出力厳守②（判定表に分析基準日時）：「1. ファンドマネージャーの最終投資判断」の表の先頭行に必ず `分析基準日時：{analysis_basis_str}` を明記してください。\n"
-        f"・出力厳守③（SBIメモ先頭に短縮日付）：「2. 登録銘柄用メモ」はHYPER SBI 2仕様上限（全角100文字以内、推奨60〜80文字の1行）で、"
+        f"・出力厳守②（判定表に分析基準日時）：「6. 📑【F】ファンドマネージャーの最終投資判断」の表の先頭行に必ず `分析基準日時：{analysis_basis_str}` を明記してください。\n"
+        f"・出力厳守③（SBIメモ先頭に短縮日付）：「7. 📝 登録銘柄用メモ」はHYPER SBI 2仕様上限（全角100文字以内、推奨60〜80文字の1行）で、"
         f"先頭に必ず `[{gen_date_short}] ` を付与し、「銘柄名」「証券コード」「IFDOCO」を一切含めずに出力してください。"
     )
     st.code(chat_prompt, language="text")
